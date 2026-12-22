@@ -232,6 +232,11 @@ jobs:
             throw "free-mode assets not found at $freeModeSrc"
           }
           Copy-Item -Path $freeModeSrc -Destination $unpacked -Recurse -Force
+          # One-click launcher next to the exe (the out-of-the-box entry point).
+          if (-not (Test-Path (Join-Path $freeModeSrc 'Start-Free-Mode.bat'))) {
+            throw "Start-Free-Mode.bat not found at $freeModeSrc"
+          }
+          Copy-Item -Path (Join-Path $freeModeSrc 'Start-Free-Mode.bat') -Destination $unpacked -Force
           Write-Host ("Bundled free-mode: " + ((Get-ChildItem (Join-Path $unpacked 'free-mode')).Name -join ', '))
 
           @'
@@ -240,25 +245,29 @@ jobs:
 
           RU:
             1. Распакуйте архив в любую папку (например, C:\Tools\DeepSeekHarness).
-            2. Запустите DeepSeek Harness.exe. Установка не требуется.
-            3. Для работы нужен ключ DeepSeek API или вход в аккаунт DeepSeek.
-            4. БЕСПЛАТНЫЙ РЕЖИМ без ключей, кредитов и квот (локальная модель
-               Ollama): запустите .\free-mode\setup.ps1, подробности в
-               free-mode\README.md.
-            5. Сборка не подписана: SmartScreen может показать предупреждение
+            2. ЗАПУСТИТЕ Start-Free-Mode.bat - настроит БЕСПЛАТНЫЙ режим
+               (локальная модель Ollama, без API-ключей, баланса и квот)
+               и откроет приложение. Первый запуск скачивает модель
+               (10-30 минут), повторные - мгновенные.
+            3. Либо запустите DeepSeek Harness.exe напрямую - тогда нужен
+               ключ DeepSeek API или вход в аккаунт DeepSeek (баланс - в
+               "Настройки" -> "Аккаунт").
+            4. Сборка не подписана: SmartScreen может показать предупреждение
                "Неизвестное приложение" - выберите "Подробнее" -> "Всё равно запустить".
-            6. Контрольная сумма архива: файл SHA256SUMS.txt рядом с архивом,
+            5. Контрольная сумма архива: файл SHA256SUMS.txt рядом с архивом,
                сведения о сборке: BUILD-INFO.txt.
 
           EN:
             1. Unpack the archive into any folder (e.g. C:\Tools\DeepSeekHarness).
-            2. Run DeepSeek Harness.exe. No installation is required.
-            3. A DeepSeek API key or DeepSeek account sign-in is required.
-            4. FREE MODE without keys, credits or quotas (local Ollama model):
-               run .\free-mode\setup.ps1 - see free-mode\README.md.
-            5. This build is unsigned: SmartScreen may warn about an unknown
+            2. RUN Start-Free-Mode.bat - it sets up the FREE mode (local Ollama
+               model, no API keys, no balance, no quotas) and opens the app.
+               The first run downloads the model (10-30 minutes); later runs
+               are instant.
+            3. Or run DeepSeek Harness.exe directly - that path needs a DeepSeek
+               API key or DeepSeek account sign-in (top up in Settings -> Account).
+            4. This build is unsigned: SmartScreen may warn about an unknown
                publisher - choose "More info" -> "Run anyway".
-            6. Archive checksum: SHA256SUMS.txt next to the archive;
+            5. Archive checksum: SHA256SUMS.txt next to the archive;
                build provenance: BUILD-INFO.txt.
 
           Source: https://github.com/deepseek-ai/deepseek-harness (MIT license).
@@ -344,8 +353,9 @@ jobs:
           ### Запуск
           1. Скачайте zip и сверьте SHA-256 по ``SHA256SUMS.txt``.
           2. Распакуйте в любую папку - установка не требуется.
-          3. Запустите ``DeepSeek Harness.exe``; нужен ключ DeepSeek API или вход в аккаунт.
-             Бесплатно и без ключей: ``powershell -ExecutionPolicy Bypass -File .\free-mode\setup.ps1`` (локальная модель Ollama, безлимитно, без кредитов).
+          3. **Бесплатно, безлимитно, без баланса и квот**: запустите ``Start-Free-Mode.bat``
+             (локальная модель Ollama; первый запуск скачивает модель, повторные - мгновенные).
+             Или ``DeepSeek Harness.exe`` напрямую - тогда нужен ключ DeepSeek API или вход в аккаунт.
           4. Сборка **не подписана**: SmartScreen может показать предупреждение - ``Подробнее`` -> ``Всё равно запустить``.
 
           ### Проверка
@@ -419,6 +429,7 @@ jobs:
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'README-PORTABLE.txt'
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'free-mode/README.md'
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'free-mode/setup.ps1'
+          unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'Start-Free-Mode.bat'
           unzip -o -j DeepSeek-Harness-*-win-x64-portable.zip 'DeepSeek Harness.exe' -d extracted >/dev/null
           magic=$(head -c 2 "extracted/DeepSeek Harness.exe")
           test "$magic" = "MZ"
