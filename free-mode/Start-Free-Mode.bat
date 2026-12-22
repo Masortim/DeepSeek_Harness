@@ -12,32 +12,29 @@ title DeepSeek Harness - Free Mode
 
 rem Locate setup.ps1: next to free-mode\ (archive root) or next to this file.
 set "SETUP=%~dp0free-mode\setup.ps1"
-set "LOG=%~dp0free-mode\last-run.log"
-if not exist "%SETUP%" (
-    set "SETUP=%~dp0setup.ps1"
-    set "LOG=%~dp0last-run.log"
-)
+if not exist "%SETUP%" set "SETUP=%~dp0setup.ps1"
 if not exist "%SETUP%" (
     echo [ERROR] setup.ps1 not found next to this file.
     echo Place Start-Free-Mode.bat in the unpacked portable folder and run it again.
-    echo Log: %LOG%
     echo.
     pause
     exit /b 1
 )
 
-echo Running free-mode setup... First run may take 10-30 minutes ^(model download^).
-echo Full log is written to: %LOG%
+echo Running free-mode setup... First run may take 10-30 minutes (model download).
+echo The full run log is written to: free-mode\last-run.log
 echo.
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%SETUP%" -Launch 2>>"%LOG%"
+rem No output redirection here on purpose: setup.ps1 starts a transcript of
+rem its own last-run.log, and an open cmd handle would block it.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%SETUP%" -Launch
 set "RC=%ERRORLEVEL%"
 
 echo.
 if not "%RC%"=="0" (
     echo [ERROR] Free-mode setup failed ^(exit code %RC%^).
     echo See the console output above and the log file:
-    echo   %LOG%
+    echo   %~dp0free-mode\last-run.log
     echo If Ollama or the model download failed, check your internet connection
     echo and retry, or run manually:
     echo   powershell -ExecutionPolicy Bypass -File free-mode\setup.ps1 -Full
@@ -47,7 +44,7 @@ if not "%RC%"=="0" (
 )
 
 echo Setup finished - the application window should have opened.
-echo If something looks wrong, send the log file: %LOG%
+echo If something looks wrong, open the log: %~dp0free-mode\last-run.log
 echo.
 pause
 exit /b 0
