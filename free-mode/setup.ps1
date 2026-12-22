@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   ============================================================================
   БЕСПЛАТНЫЙ И БЕЗЛИМИТНЫЙ РЕЖИМ dsh — автоматическая настройка.
@@ -67,9 +67,26 @@ function Test-OllamaPort {
 function Get-OllamaExe {
     $cmd = Get-Command ollama -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
-    $default = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
-    if (Test-Path $default) { return $default }
+    # Стандартные места установки: per-user и machine-wide.
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'),
+        (Join-Path $env:ProgramFiles 'Ollama\ollama.exe'),
+        'C:\Program Files\Ollama\ollama.exe',
+        'C:\Program Files (x86)\Ollama\ollama.exe'
+    )
+    foreach ($p in $candidates) {
+        if ($p -and (Test-Path $p)) { return $p }
+    }
     return $null
+}
+
+# Вызов нативной команды без риска NativeCommandError при ErrorActionPreference=Stop:
+# stderr нативных утилит (winget/ollama) при перенаправлении иначе превращается
+# в исключение и роняет скрипт.
+function Invoke-Native([scriptblock]$Block) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { & $Block } finally { $ErrorActionPreference = $prev }
 }
 
 # Прогон одного проверочного запроса (тот же протокол, что у dsh).
@@ -110,7 +127,7 @@ function Invoke-InferenceProbe([string]$Tag, [int]$Attempts, [int]$TimeoutSec) {
 
 # Точный id модели из `ollama list` (например, qwen3 -> qwen3:latest).
 function Resolve-ModelTag([string]$Exe, [string]$Preferred) {
-    $listOut = & $Exe list 2>$null | Out-String
+    $listOut = Invoke-Native { & $Exe list 2>$null } | Out-String
     $first = $null
     foreach ($line in ($listOut -split "`n")) {
         $name = ($line -split '\s+')[0]
@@ -157,6 +174,18 @@ function Restart-OllamaServer([string]$Exe) {
 }
 
 try {
+    # --------------------------------------------------------------- транскрипт
+    # Полный лог запуска (консоль + файл) для диагностики: free-mode\last-run.log
+    $transcriptOn = $false
+    try {
+        $logPath = Join-Path $PSScriptRoot 'last-run.log'
+        Start-Transcript -Path $logPath -Force | Out-Null
+        $transcriptOn = $true
+        Write-Step "Лог запуска: $logPath"
+    } catch {
+        Write-Wrn "Лог не открылся ($($_.Exception.Message)) — продолжаю без него."
+    }
+
     # ------------------------------------------------------------------ шаг 0
     Write-Step '[0] Проверка окружения'
     if ($DshHome -eq '') {
@@ -186,7 +215,7 @@ try {
         Write-Ok "Ollama: $ollama; конфиг и ключ на месте; OLLAMA_CONTEXT_LENGTH=$ContextLength"
 
         # Есть ли вообще модели (удаление одной модели не должно ломать путь).
-        $listOut = & $ollama list 2>$null | Out-String
+        $listOut = Invoke-Native { & $ollama list 2>$null } | Out-String
         $hasModels = $false
         foreach ($line in ($listOut -split "`n")) {
             $name = ($line -split '\s+')[0]
@@ -220,7 +249,7 @@ try {
                 throw "winget не найден. Установите Ollama вручную: https://ollama.com/download/windows и повторите запуск."
             }
             Write-Host '    Установка Ollama через winget...'
-            & winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements
+            Invoke-Native { & winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements }
             if ($LASTEXITCODE -ne 0) { throw "winget завершился с кодом $LASTEXITCODE." }
             $ollama = Get-OllamaExe
             if (-not $ollama) { throw "Ollama установлен, но бинарь не найден. Перезапустите скрипт в новом окне терминала." }
@@ -252,7 +281,7 @@ try {
         Write-Ok ("Кандидаты (по убыванию): " + ($candidates -join ', '))
 
         # Уже скачанная модель из кандидатов — без pull (быстрый повторный прогон).
-        $listOut = & $ollama list 2>$null | Out-String
+        $listOut = Invoke-Native { & $ollama list 2>$null } | Out-String
         $installed = @()
         foreach ($line in ($listOut -split "`n")) {
             $name = ($line -split '\s+')[0]
@@ -270,7 +299,7 @@ try {
         } else {
             foreach ($tag in $candidates) {
                 Write-Host "    Скачиваю $tag (может занять 10-30 минут при первом запуске)..."
-                & $ollama pull $tag
+                Invoke-Native { & $ollama pull $tag }
                 if ($LASTEXITCODE -eq 0) { $pulled = $tag; break }
                 Write-Wrn "Не удалось скачать $tag — пробую следующий вариант."
             }
@@ -412,9 +441,11 @@ try {
         Write-Host '  Дальше: запустите «DeepSeek Harness.exe» или Start-Free-Mode.bat.'
     }
     Write-Host '======================================================================'
+    if ($transcriptOn) { try { Stop-Transcript | Out-Null } catch { } }
     exit 0
 } catch {
     Write-Host ''
     Write-Host "ОШИБКА: $($_.Exception.Message)" -ForegroundColor Red
+    if ($transcriptOn) { try { Stop-Transcript | Out-Null } catch { } }
     exit 1
 }

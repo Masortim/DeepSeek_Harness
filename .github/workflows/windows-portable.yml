@@ -26,6 +26,8 @@ on:
     branches: [main]
     paths:
       - .github/workflows/windows-portable.yml
+      # free-mode/ is bundled into the portable zip - its changes need a rebuild.
+      - free-mode/**
 
 # contents: write is needed to publish the GitHub Release from the runner;
 # fork PRs would still get a read-only token (GitHub downgrades them).
