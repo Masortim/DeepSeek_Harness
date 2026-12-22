@@ -1,0 +1,402 @@
+name: Portable Windows build
+
+# Builds a portable (no-install) Windows x64 directory build of DeepSeek Harness
+# from the official upstream repository (deepseek-ai/deepseek-harness) and
+# publishes it as a workflow artifact for a GitHub Release.
+#
+# The packaging sequence itself comes from upstream:
+#   pnpm run package:desktop:win:x64:dir --unsigned
+# which runs the full build, prepares the bundled dsh runtime, packages the
+# Electron app with electron-builder --dir, and smoke-tests the packaged
+# runtime (upstream scripts/smoke-packaged-runtime.ts).
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "deepseek-ai/deepseek-harness ref to package (branch or dsh-v* tag)"
+        required: true
+        default: "dsh-v0.3.0-rc.4"
+        type: string
+  # The workflow file lives on a non-default branch; GitHub only registers
+  # workflows from the default branch for workflow_dispatch, so pull requests
+  # into main are what actually start a build (workflow runs from the PR merge
+  # ref, where this file exists).
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-portable.yml
+
+# contents: write is needed to publish the GitHub Release from the runner;
+# fork PRs would still get a read-only token (GitHub downgrades them).
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-portable
+  cancel-in-progress: false
+
+env:
+  DSH_TELEMETRY_DISABLED: "1"
+
+jobs:
+  win-x64-portable:
+    name: win-x64 portable directory
+    runs-on: windows-latest
+    timeout-minutes: 300
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      # inputs only exist for workflow_dispatch; pull_request runs use the default.
+      SOURCE_REF: ${{ inputs.source_ref || 'dsh-v0.3.0-rc.4' }}
+      PNPM_CONFIG_STORE_DIR: D:\pnpm-store
+      DSH_DESKTOP_PACKAGE_CACHE_DIR: D:\dsh-desktop-package-cache
+      ELECTRON_BUILDER_CACHE: D:\electron-builder-cache
+      npm_config_cache: D:\npm-cache
+      # The hosted windows-latest image ships a newer MSVC (VS 18 / 14.52) where
+      # <experimental/coroutine> hard-errors (C2338 STL1011) in the app-cast
+      # helper build unless silenced; upstream's self-hosted runners use an
+      # older toolchain. The compiler's own diagnostic recommends this define.
+      # cl.exe reads the CL environment variable for every invocation, so the
+      # upstream source tree stays clean (no dirty build commit).
+      CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
+    steps:
+      - name: Check out DeepSeek Harness source
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: deepseek-ai/deepseek-harness
+          ref: ${{ inputs.source_ref || 'dsh-v0.3.0-rc.4' }}
+          persist-credentials: false
+
+      - name: Enable Developer Mode (symlink support)
+        run: >-
+          reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock"
+          /t REG_DWORD /f /v "AllowDevelopmentWithoutDevLicense" /d "1"
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v5.0.0
+        with:
+          dest: ${{ runner.temp }}/setup-pnpm
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7.0.0
+        with:
+          node-version: "^24.22.3"
+
+      - name: Set up .NET SDK (CUA helper and installer helper)
+        uses: actions/setup-dotnet@v5.4.0
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Report runner resources
+        run: |
+          node -v
+          node -e "const os=require('node:os'); console.log(JSON.stringify({cpus:os.availableParallelism(), totalmemGB:Math.round(os.totalmem()/2**30)}))"
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}} | Out-String | Write-Host
+
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Unsigned packaging still requires the mandatory-update policy settings
+      # (apps/desktop/.env.windows is git-ignored upstream; the template is
+      # apps/desktop/.env.windows.example). The .invalid origins keep the build
+      # offline: they are syntactically valid HTTPS origins that never resolve.
+      - name: Write unsigned packaging settings
+        run: |
+          @'
+          DSH_DESKTOP_APP_ID=com.deepseek.dsh
+          DSH_DESKTOP_AUTO_UPDATE_ENV=test
+          DSH_DESKTOP_MANDATORY_UPDATE_TEST_ORIGIN=https://dsh-portable.invalid
+          DSH_DESKTOP_MANDATORY_UPDATE_CONFIG='{"allowedAuthOrigins":["https://dsh-portable.invalid"]}'
+          DSH_DESKTOP_WINDOWS_COMPRESSION_LEVEL=3
+          '@ | Set-Content -Path 'apps/desktop/.env.windows' -Encoding utf8
+          Write-Host '--- apps/desktop/.env.windows ---'
+          Get-Content 'apps/desktop/.env.windows'
+
+      # Fast fail: validates packaging configuration and the host toolchain
+      # (tar, PowerShell 7, Visual Studio C++ tools) without building.
+      - name: Validate packaging configuration and toolchain
+        run: pnpm run package:desktop:win:x64:dir -- --check --unsigned
+
+      # Tee the output so the failure diagnostics step below can quote it in the
+      # job summary (raw job logs live on a host this sandbox cannot reach).
+      - name: Package win-x64 portable directory
+        id: pkg
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'package-step.log'
+          & pnpm run package:desktop:win:x64:dir -- --unsigned 2>&1 | Tee-Object -FilePath $log | Out-Host
+          exit $LASTEXITCODE
+
+      # Raw logs are served from results-receiver.actions.githubusercontent.com,
+      # which the build operator cannot reach; the job summary is rendered on
+      # github.com and quotes the packaging journal plus the command tail. As a
+      # second channel the diagnostics are committed to the build branch -
+      # pushes made with GITHUB_TOKEN do not trigger workflows, so this cannot
+      # loop (and the paths filter only watches this workflow file anyway).
+      - name: Failure diagnostics
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REF: ${{ github.head_ref || github.ref_name }}
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'package-step.log'
+          $summary = [IO.StreamWriter]::new($env:GITHUB_STEP_SUMMARY, $true, [Text.UTF8Encoding]::new($false))
+          $journalFile = $null
+          try {
+            $os = node -e "const os=require('node:os');console.log(JSON.stringify({node:process.version,cpus:os.availableParallelism(),freeGB:Math.round(os.freemem()/2**30),totalGB:Math.round(os.totalmem()/2**30)}))"
+            $summary.WriteLine("### Package step failed")
+            $summary.WriteLine('')
+            $summary.WriteLine("- runner: ``$os``")
+            $summary.WriteLine("- disk: ``$((Get-PSDrive C).Free/1GB -as [int]) GB free on C:, $((Get-PSDrive D).Free/1GB -as [int]) GB free on D:``")
+            $summary.WriteLine('')
+            $summary.WriteLine('<details><summary>packaging journal (events.jsonl, tail 80)</summary>')
+            $summary.WriteLine('')
+            $summary.WriteLine('```json')
+            $journal = Get-ChildItem 'apps/desktop/.desktop-build/packaging-runs' -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            $journalFile = if ($journal) { Join-Path $journal.FullName 'events.jsonl' } else { $null }
+            if ($journalFile -and (Test-Path $journalFile)) { Get-Content $journalFile -Tail 80 | ForEach-Object { $summary.WriteLine($_) } }
+            else { $summary.WriteLine('(no packaging journal found)') }
+            $summary.WriteLine('```')
+            $summary.WriteLine('</details>')
+            $summary.WriteLine('')
+            $summary.WriteLine('<details><summary>command output (tail 400)</summary>')
+            $summary.WriteLine('')
+            $summary.WriteLine('```text')
+            if (Test-Path $log) { Get-Content $log -Tail 400 | ForEach-Object { $summary.WriteLine($_) } }
+            else { $summary.WriteLine('(no package-step.log found)') }
+            $summary.WriteLine('```')
+            $summary.WriteLine('</details>')
+          } finally { $summary.Close() }
+
+          # Second channel: commit the diagnostics to the build branch.
+          $lines = [System.Collections.Generic.List[string]]::new()
+          $lines.Add("=== package-step.log (tail 3000 lines) ===")
+          if (Test-Path $log) { $lines.AddRange([string[]]@(Get-Content $log -Tail 3000)) } else { $lines.Add('(no package-step.log found)') }
+          $lines.Add('')
+          $lines.Add('=== packaging journal events.jsonl ===')
+          if ($journalFile -and (Test-Path $journalFile)) { $lines.AddRange([string[]]@(Get-Content $journalFile)) } else { $lines.Add('(no journal)') }
+          $text = ($lines -join "`n")
+          if ($text.Length -gt 900000) { $text = $text.Substring($text.Length - 900000) }
+          $b64 = [Convert]::ToBase64String([Text.UTF8Encoding]::new($false).GetBytes($text))
+          $path = "ci-logs/package-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.log"
+          $bodyPath = Join-Path $env:RUNNER_TEMP 'diag-body.json'
+          $json = @{ message = "ci: diagnostics for run $($env:GITHUB_RUN_ID)"; branch = $env:TARGET_REF; content = $b64 } | ConvertTo-Json
+          [IO.File]::WriteAllText($bodyPath, $json)
+          gh api -X PUT "/repos/$env:GITHUB_REPOSITORY/contents/$path" --input $bodyPath | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "failed to commit diagnostics to $path (exit $LASTEXITCODE)" }
+          Write-Host "Diagnostics committed to $path on $env:TARGET_REF"
+
+      - name: Upload package log (failure only)
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: package-step-log
+          path: ${{ runner.temp }}/package-step.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Archive portable build
+        id: pack
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $sourceCommit = (git rev-parse HEAD).Trim()
+
+          $candidates = @(Get-ChildItem -Path 'apps/desktop/.desktop-build' -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -eq 'DeepSeek Harness.exe' -and $_.DirectoryName -like '*win-unpacked' })
+          if ($candidates.Count -eq 0) {
+            Write-Host '--- .desktop-build tree (depth 4) ---'
+            Get-ChildItem -Path 'apps/desktop/.desktop-build' -Recurse -Depth 4 -ErrorAction SilentlyContinue |
+              Select-Object -ExpandProperty FullName | Write-Host
+            throw 'Packaged executable DeepSeek Harness.exe not found under win-unpacked'
+          }
+          $exe = $candidates | Sort-Object { $_.FullName.Length } | Select-Object -First 1
+          $unpacked = $exe.DirectoryName
+          Write-Host "Executable: $($exe.FullName)"
+
+          $magic = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName)[0..1])
+          if ($magic -ne 'MZ') { throw "PE header check failed (got '$magic')" }
+
+          @'
+          DeepSeek Harness - portable build for Windows x64
+          ==================================================
+
+          RU:
+            1. Распакуйте архив в любую папку (например, C:\Tools\DeepSeekHarness).
+            2. Запустите DeepSeek Harness.exe. Установка не требуется.
+            3. Для работы нужен ключ DeepSeek API или вход в аккаунт DeepSeek.
+            4. Сборка не подписана: SmartScreen может показать предупреждение
+               "Неизвестное приложение" - выберите "Подробнее" -> "Всё равно запустить".
+            5. Контрольная сумма архива: файл SHA256SUMS.txt рядом с архивом,
+               сведения о сборке: BUILD-INFO.txt.
+
+          EN:
+            1. Unpack the archive into any folder (e.g. C:\Tools\DeepSeekHarness).
+            2. Run DeepSeek Harness.exe. No installation is required.
+            3. A DeepSeek API key or DeepSeek account sign-in is required.
+            4. This build is unsigned: SmartScreen may warn about an unknown
+               publisher - choose "More info" -> "Run anyway".
+            5. Archive checksum: SHA256SUMS.txt next to the archive;
+               build provenance: BUILD-INFO.txt.
+
+          Source: https://github.com/deepseek-ai/deepseek-harness (MIT license).
+          '@ | Set-Content -Path (Join-Path $unpacked 'README-PORTABLE.txt') -Encoding utf8
+
+          $stage = Join-Path $env:RUNNER_TEMP 'portable'
+          Remove-Item -Path $stage -Recurse -Force -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          $zipName = "DeepSeek-Harness-$version-win-x64-portable.zip"
+          $zipPath = Join-Path $stage $zipName
+
+          Push-Location $unpacked
+          try {
+            if (Get-Command 7z -ErrorAction SilentlyContinue) {
+              & 7z a -tzip -mx=5 $zipPath '.\*' | Out-Null
+              if ($LASTEXITCODE -ge 2) { throw "7z exited with $LASTEXITCODE" }
+            } else {
+              & tar.exe -a -c -f $zipPath .
+              if ($LASTEXITCODE -ne 0) { throw "tar exited with $LASTEXITCODE" }
+            }
+          } finally { Pop-Location }
+
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLower()
+          [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS.txt'), "$hash  $zipName`n")
+          $zipSizeMB = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
+          $buildInfo = @"
+          DeepSeek Harness - portable Windows x64 build
+          version: $version
+          upstream: https://github.com/deepseek-ai/deepseek-harness
+          source_ref: $env:SOURCE_REF
+          source_commit: $sourceCommit
+          signing: unsigned (no Authenticode signature)
+          built_by: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID (attempt $env:GITHUB_RUN_ATTEMPT)
+          built_at: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))
+          zip: $zipName ($zipSizeMB MB)
+          sha256: $hash
+          "@
+          [IO.File]::WriteAllText((Join-Path $stage 'BUILD-INFO.txt'), $buildInfo + "`n")
+
+          Write-Host "zip: $zipPath ($zipSizeMB MB)"
+          Write-Host "sha256: $hash"
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "directory=$stage" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload portable build artifact
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: DeepSeek-Harness-${{ steps.pack.outputs.version }}-win-x64-portable
+          path: ${{ steps.pack.outputs.directory }}
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      # The sandbox that drives this workflow cannot download Actions artifacts
+      # or release assets (their CDN hosts are unreachable from it), so the
+      # runner itself publishes the release on success.
+      - name: Publish GitHub Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REF: ${{ github.head_ref || github.ref_name }}
+          VERSION: ${{ steps.pack.outputs.version }}
+          ZIP_NAME: ${{ steps.pack.outputs.zip_name }}
+          DIRECTORY: ${{ steps.pack.outputs.directory }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "win64-portable-$env:VERSION"
+          $title = "DeepSeek Harness $env:VERSION - portable build for Windows x64"
+          $notes = Join-Path $env:DIRECTORY 'release-notes.md'
+          $buildInfo = Get-Content (Join-Path $env:DIRECTORY 'BUILD-INFO.txt') -Raw
+          @"
+          ## DeepSeek Harness $env:VERSION - portable build for Windows x64
+
+          Портативная (без установки) сборка Desktop-приложения **DeepSeek Harness** для Windows 10/11 x64.
+
+          ### Состав релиза
+          - ``$env:ZIP_NAME`` - распакованное приложение; запуск: ``DeepSeek Harness.exe``
+          - ``SHA256SUMS.txt`` - контрольная сумма архива (SHA-256)
+          - ``BUILD-INFO.txt`` - сведения о сборке
+
+          ### Запуск
+          1. Скачайте zip и сверьте SHA-256 по ``SHA256SUMS.txt``.
+          2. Распакуйте в любую папку - установка не требуется.
+          3. Запустите ``DeepSeek Harness.exe``; нужен ключ DeepSeek API или вход в аккаунт.
+          4. Сборка **не подписана**: SmartScreen может показать предупреждение - ``Подробнее`` -> ``Всё равно запустить``.
+
+          ### Проверка
+          - Сборка прошла ``smoke``-тест упакованного рантайма (``scripts/smoke-packaged-runtime.ts``) на раннере GitHub Actions.
+          - Сборка воспроизводима workflow'ом ``Portable Windows build`` в этом репозитории из официального тега апстрима.
+
+          ````````
+          $buildInfo
+          ````````
+          Источник: [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (MIT).
+          "@ | Set-Content -Path $notes -Encoding utf8
+
+          $zipPath = Join-Path $env:DIRECTORY $env:ZIP_NAME
+          $assets = @($zipPath, (Join-Path $env:DIRECTORY 'SHA256SUMS.txt'), (Join-Path $env:DIRECTORY 'BUILD-INFO.txt'))
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag exists; refreshing assets and notes"
+            gh release upload $tag --repo $env:GITHUB_REPOSITORY --clobber @assets
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with $LASTEXITCODE" }
+            # Keep the notes (embedded BUILD-INFO / sha256) in sync with the replaced assets.
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes-file $notes
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with $LASTEXITCODE" }
+          } else {
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:TARGET_REF `
+              --title $title --notes-file $notes --prerelease @assets
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with $LASTEXITCODE" }
+          }
+          Write-Host "Published release $tag"
+
+  # Independent verification of the freshly published release on a second
+  # runner: checksum, zip integrity, and the portable PE executable.
+  verify-release:
+    name: verify published release
+    needs: win-x64-portable
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: win64-portable-${{ needs.win-x64-portable.outputs.version }}
+    steps:
+      - name: Download release assets
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets; then break; fi
+            if [ "$attempt" = 5 ]; then echo "download failed after 5 attempts"; exit 1; fi
+            echo "download attempt $attempt failed; retrying in 15s"
+            rm -rf assets
+            sleep 15
+          done
+          ls -la assets
+
+      - name: Verify SHA-256 checksums
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum -c SHA256SUMS.txt
+          echo "checksum OK"
+
+      - name: Test zip integrity
+        run: |
+          set -euo pipefail
+          cd assets
+          unzip -t DeepSeek-Harness-*-win-x64-portable.zip | tail -n 3
+
+      - name: Assert portable executable present with PE header
+        run: |
+          set -euo pipefail
+          cd assets
+          unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'DeepSeek Harness.exe'
+          unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'README-PORTABLE.txt'
+          unzip -o -j DeepSeek-Harness-*-win-x64-portable.zip 'DeepSeek Harness.exe' -d extracted >/dev/null
+          magic=$(head -c 2 "extracted/DeepSeek Harness.exe")
+          test "$magic" = "MZ"
+          echo "PE header OK"
