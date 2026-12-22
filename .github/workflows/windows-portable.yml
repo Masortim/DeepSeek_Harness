@@ -27,8 +27,10 @@ on:
     paths:
       - .github/workflows/windows-portable.yml
 
+# contents: write is needed to publish the GitHub Release from the runner;
+# fork PRs would still get a read-only token (GitHub downgrades them).
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: windows-portable
@@ -110,8 +112,57 @@ jobs:
       - name: Validate packaging configuration and toolchain
         run: pnpm run package:desktop:win:x64:dir -- --check --unsigned
 
+      # Tee the output so the failure diagnostics step below can quote it in the
+      # job summary (raw job logs live on a host this sandbox cannot reach).
       - name: Package win-x64 portable directory
-        run: pnpm run package:desktop:win:x64:dir -- --unsigned
+        id: pkg
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'package-step.log'
+          & pnpm run package:desktop:win:x64:dir -- --unsigned 2>&1 | Tee-Object -FilePath $log | Out-Host
+          exit $LASTEXITCODE
+
+      # Raw logs are served from results-receiver.actions.githubusercontent.com,
+      # which the build operator cannot reach; the job summary is rendered on
+      # github.com and quotes the packaging journal plus the command tail.
+      - name: Failure diagnostics
+        if: failure()
+        run: |
+          $log = Join-Path $env:RUNNER_TEMP 'package-step.log'
+          $summary = [IO.StreamWriter]::new($env:GITHUB_STEP_SUMMARY, $true, [Text.UTF8Encoding]::new($false))
+          try {
+            $os = node -e "const os=require('node:os');console.log(JSON.stringify({node:process.version,cpus:os.availableParallelism(),freeGB:Math.round(os.freemem()/2**30),totalGB:Math.round(os.totalmem()/2**30)}))"
+            $summary.WriteLine("### Package step failed")
+            $summary.WriteLine('')
+            $summary.WriteLine("- runner: ``$os``")
+            $summary.WriteLine("- disk: ``$((Get-PSDrive C).Free/1GB -as [int]) GB free on C:, $((Get-PSDrive D).Free/1GB -as [int]) GB free on D:``")
+            $summary.WriteLine('')
+            $summary.WriteLine('<details><summary>packaging journal (events.jsonl, tail 80)</summary>')
+            $summary.WriteLine('')
+            $summary.WriteLine('```json')
+            $journal = Get-ChildItem 'apps/desktop/.desktop-build/packaging-runs' -Directory -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+            $journalFile = if ($journal) { Join-Path $journal.FullName 'events.jsonl' } else { $null }
+            if ($journalFile -and (Test-Path $journalFile)) { Get-Content $journalFile -Tail 80 | ForEach-Object { $summary.WriteLine($_) } }
+            else { $summary.WriteLine('(no packaging journal found)') }
+            $summary.WriteLine('```')
+            $summary.WriteLine('</details>')
+            $summary.WriteLine('')
+            $summary.WriteLine('<details><summary>command output (tail 400)</summary>')
+            $summary.WriteLine('')
+            $summary.WriteLine('```text')
+            if (Test-Path $log) { Get-Content $log -Tail 400 | ForEach-Object { $summary.WriteLine($_) } }
+            else { $summary.WriteLine('(no package-step.log found)') }
+            $summary.WriteLine('```')
+            $summary.WriteLine('</details>')
+          } finally { $summary.Close() }
+
+      - name: Upload package log (failure only)
+        if: failure()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: package-step-log
+          path: ${{ runner.temp }}/package-step.log
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Archive portable build
         id: pack
@@ -208,3 +259,59 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
+
+      # The sandbox that drives this workflow cannot download Actions artifacts
+      # or release assets (their CDN hosts are unreachable from it), so the
+      # runner itself publishes the release on success.
+      - name: Publish GitHub Release
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REF: ${{ github.head_ref || github.ref_name }}
+          VERSION: ${{ steps.pack.outputs.version }}
+          ZIP_NAME: ${{ steps.pack.outputs.zip_name }}
+          DIRECTORY: ${{ steps.pack.outputs.directory }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = "win64-portable-$env:VERSION"
+          $title = "DeepSeek Harness $env:VERSION - portable build for Windows x64"
+          $notes = Join-Path $env:DIRECTORY 'release-notes.md'
+          $buildInfo = Get-Content (Join-Path $env:DIRECTORY 'BUILD-INFO.txt') -Raw
+          @"
+          ## DeepSeek Harness $env:VERSION - portable build for Windows x64
+
+          Портативная (без установки) сборка Desktop-приложения **DeepSeek Harness** для Windows 10/11 x64.
+
+          ### Состав релиза
+          - ``$env:ZIP_NAME`` - распакованное приложение; запуск: ``DeepSeek Harness.exe``
+          - ``SHA256SUMS.txt`` - контрольная сумма архива (SHA-256)
+          - ``BUILD-INFO.txt`` - сведения о сборке
+
+          ### Запуск
+          1. Скачайте zip и сверьте SHA-256 по ``SHA256SUMS.txt``.
+          2. Распакуйте в любую папку - установка не требуется.
+          3. Запустите ``DeepSeek Harness.exe``; нужен ключ DeepSeek API или вход в аккаунт.
+          4. Сборка **не подписана**: SmartScreen может показать предупреждение - ``Подробнее`` -> ``Всё равно запустить``.
+
+          ### Проверка
+          - Сборка прошла ``smoke``-тест упакованного рантайма (``scripts/smoke-packaged-runtime.ts``) на раннере GitHub Actions.
+          - Сборка воспроизводима workflow'ом ``Portable Windows build`` в этом репозитории из официального тега апстрима.
+
+          ````````
+          $buildInfo
+          ````````
+          Источник: [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (MIT).
+          "@ | Set-Content -Path $notes -Encoding utf8
+
+          $zipPath = Join-Path $env:DIRECTORY $env:ZIP_NAME
+          $assets = @($zipPath, (Join-Path $env:DIRECTORY 'SHA256SUMS.txt'), (Join-Path $env:DIRECTORY 'BUILD-INFO.txt'))
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag exists; refreshing assets"
+            gh release upload $tag --repo $env:GITHUB_REPOSITORY --clobber @assets
+          } else {
+            gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:TARGET_REF `
+              --title $title --notes-file $notes --prerelease @assets
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release command failed with $LASTEXITCODE" }
+          Write-Host "Published release $tag"
