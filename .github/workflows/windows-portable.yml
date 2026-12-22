@@ -123,12 +123,19 @@ jobs:
 
       # Raw logs are served from results-receiver.actions.githubusercontent.com,
       # which the build operator cannot reach; the job summary is rendered on
-      # github.com and quotes the packaging journal plus the command tail.
+      # github.com and quotes the packaging journal plus the command tail. As a
+      # second channel the diagnostics are committed to the build branch -
+      # pushes made with GITHUB_TOKEN do not trigger workflows, so this cannot
+      # loop (and the paths filter only watches this workflow file anyway).
       - name: Failure diagnostics
         if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REF: ${{ github.head_ref || github.ref_name }}
         run: |
           $log = Join-Path $env:RUNNER_TEMP 'package-step.log'
           $summary = [IO.StreamWriter]::new($env:GITHUB_STEP_SUMMARY, $true, [Text.UTF8Encoding]::new($false))
+          $journalFile = $null
           try {
             $os = node -e "const os=require('node:os');console.log(JSON.stringify({node:process.version,cpus:os.availableParallelism(),freeGB:Math.round(os.freemem()/2**30),totalGB:Math.round(os.totalmem()/2**30)}))"
             $summary.WriteLine("### Package step failed")
@@ -154,6 +161,24 @@ jobs:
             $summary.WriteLine('```')
             $summary.WriteLine('</details>')
           } finally { $summary.Close() }
+
+          # Second channel: commit the diagnostics to the build branch.
+          $lines = [System.Collections.Generic.List[string]]::new()
+          $lines.Add("=== package-step.log (tail 3000 lines) ===")
+          if (Test-Path $log) { $lines.AddRange([string[]]@(Get-Content $log -Tail 3000)) } else { $lines.Add('(no package-step.log found)') }
+          $lines.Add('')
+          $lines.Add('=== packaging journal events.jsonl ===')
+          if ($journalFile -and (Test-Path $journalFile)) { $lines.AddRange([string[]]@(Get-Content $journalFile)) } else { $lines.Add('(no journal)') }
+          $text = ($lines -join "`n")
+          if ($text.Length -gt 900000) { $text = $text.Substring($text.Length - 900000) }
+          $b64 = [Convert]::ToBase64String([Text.UTF8Encoding]::new($false).GetBytes($text))
+          $path = "ci-logs/package-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT.log"
+          $bodyPath = Join-Path $env:RUNNER_TEMP 'diag-body.json'
+          $json = @{ message = "ci: diagnostics for run $($env:GITHUB_RUN_ID)"; branch = $env:TARGET_REF; content = $b64 } | ConvertTo-Json
+          [IO.File]::WriteAllText($bodyPath, $json)
+          gh api -X PUT "/repos/$env:GITHUB_REPOSITORY/contents/$path" --input $bodyPath | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "failed to commit diagnostics to $path (exit $LASTEXITCODE)" }
+          Write-Host "Diagnostics committed to $path on $env:TARGET_REF"
 
       - name: Upload package log (failure only)
         if: failure()

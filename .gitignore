@@ -19,3 +19,6 @@ node_modules/
 *.log
 *.tmp
 .cache/
+
+# CI-pushed failure diagnostics (read then deleted; never committed locally)
+ci-logs/
