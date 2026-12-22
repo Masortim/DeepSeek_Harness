@@ -54,6 +54,13 @@ jobs:
       DSH_DESKTOP_PACKAGE_CACHE_DIR: D:\dsh-desktop-package-cache
       ELECTRON_BUILDER_CACHE: D:\electron-builder-cache
       npm_config_cache: D:\npm-cache
+      # The hosted windows-latest image ships a newer MSVC (VS 18 / 14.52) where
+      # <experimental/coroutine> hard-errors (C2338 STL1011) in the app-cast
+      # helper build unless silenced; upstream's self-hosted runners use an
+      # older toolchain. The compiler's own diagnostic recommends this define.
+      # cl.exe reads the CL environment variable for every invocation, so the
+      # upstream source tree stays clean (no dirty build commit).
+      CL: /D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS
     steps:
       - name: Check out DeepSeek Harness source
         uses: actions/checkout@v7.0.1
