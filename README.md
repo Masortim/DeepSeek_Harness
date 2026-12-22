@@ -8,6 +8,11 @@
 
 Активные релизы: **[Releases](https://github.com/Masortim/DeepSeek_Harness/releases/latest)**
 
+**Текущий релиз:** [`win64-portable-0.3.0-rc.4`](https://github.com/Masortim/DeepSeek_Harness/releases/tag/win64-portable-0.3.0-rc.4)
+- `DeepSeek-Harness-0.3.0-rc.4-win-x64-portable.zip` (388.8 MB)
+- SHA-256: `b16e681577f178bfba4a85d959a8d1d82eb518399431d9e3d0b660b089072bac`
+- Источник: `deepseek-ai/deepseek-harness` @ `dsh-v0.3.0-rc.4` (commit `22a53e17`), сборка: [run 50963940873](https://github.com/Masortim/DeepSeek_Harness/actions/runs/50963940873)
+
 | Артефакт | Описание |
 |---|---|
 | `DeepSeek-Harness-<версия>-win-x64-portable.zip` | Распакованное приложение. Запуск: `DeepSeek Harness.exe` |
@@ -33,6 +38,9 @@
 4. `pnpm run package:desktop:win:x64:dir -- --check --unsigned` — быстрая проверка конфигурации и тулчейна.
 5. `pnpm run package:desktop:win:x64:dir -- --unsigned` — полная сборка, подготовка встроенного dsh-рантайма, упаковка через electron-builder (`--dir`) и **smoke-тест упакованного рантайма** (`scripts/smoke-packaged-runtime.ts`).
 6. Архивирование `win-unpacked` → zip + `SHA256SUMS.txt` + `BUILD-INFO.txt` → артефакт workflow.
+7. Публикация GitHub Release (`win64-portable-<версия>`) прямо из раннера.
+
+Отдельный workflow [`verify-release.yml`](.github/workflows/verify-release.yml) независимо проверяет опубликованный релиз: контрольная сумма, целостность zip, наличие `DeepSeek Harness.exe` с корректным PE-заголовком.
 
 ### Пересборка вручную
 
