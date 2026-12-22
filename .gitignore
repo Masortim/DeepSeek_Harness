@@ -1,0 +1,21 @@
+# Build artifacts (published via GitHub Releases, never committed)
+artifacts/
+out/
+dist/
+build/
+*.zip
+*.sha256
+*.exe
+*.msi
+
+# External upstream source checkout (built locally, never committed)
+dsh/
+
+# Node
+node_modules/
+.npm/
+
+# Logs and temp
+*.log
+*.tmp
+.cache/
