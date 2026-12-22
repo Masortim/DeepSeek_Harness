@@ -44,6 +44,8 @@ jobs:
     name: win-x64 portable directory
     runs-on: windows-latest
     timeout-minutes: 300
+    outputs:
+      version: ${{ steps.pack.outputs.version }}
     defaults:
       run:
         shell: pwsh
@@ -339,11 +341,62 @@ jobs:
           $assets = @($zipPath, (Join-Path $env:DIRECTORY 'SHA256SUMS.txt'), (Join-Path $env:DIRECTORY 'BUILD-INFO.txt'))
           gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
-            Write-Host "Release $tag exists; refreshing assets"
+            Write-Host "Release $tag exists; refreshing assets and notes"
             gh release upload $tag --repo $env:GITHUB_REPOSITORY --clobber @assets
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed with $LASTEXITCODE" }
+            # Keep the notes (embedded BUILD-INFO / sha256) in sync with the replaced assets.
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY --notes-file $notes
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed with $LASTEXITCODE" }
           } else {
             gh release create $tag --repo $env:GITHUB_REPOSITORY --target $env:TARGET_REF `
               --title $title --notes-file $notes --prerelease @assets
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed with $LASTEXITCODE" }
           }
-          if ($LASTEXITCODE -ne 0) { throw "gh release command failed with $LASTEXITCODE" }
           Write-Host "Published release $tag"
+
+  # Independent verification of the freshly published release on a second
+  # runner: checksum, zip integrity, and the portable PE executable.
+  verify-release:
+    name: verify published release
+    needs: win-x64-portable
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: win64-portable-${{ needs.win-x64-portable.outputs.version }}
+    steps:
+      - name: Download release assets
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir assets; then break; fi
+            if [ "$attempt" = 5 ]; then echo "download failed after 5 attempts"; exit 1; fi
+            echo "download attempt $attempt failed; retrying in 15s"
+            rm -rf assets
+            sleep 15
+          done
+          ls -la assets
+
+      - name: Verify SHA-256 checksums
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum -c SHA256SUMS.txt
+          echo "checksum OK"
+
+      - name: Test zip integrity
+        run: |
+          set -euo pipefail
+          cd assets
+          unzip -t DeepSeek-Harness-*-win-x64-portable.zip | tail -n 3
+
+      - name: Assert portable executable present with PE header
+        run: |
+          set -euo pipefail
+          cd assets
+          unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'DeepSeek Harness.exe'
+          unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'README-PORTABLE.txt'
+          unzip -o -j DeepSeek-Harness-*-win-x64-portable.zip 'DeepSeek Harness.exe' -d extracted >/dev/null
+          magic=$(head -c 2 "extracted/DeepSeek Harness.exe")
+          test "$magic" = "MZ"
+          echo "PE header OK"
