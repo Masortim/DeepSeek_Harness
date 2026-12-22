@@ -1,0 +1,198 @@
+=== package-step.log (tail 3000 lines) ===
+$ pnpm --filter @deepseek-ai/dsh-desktop run package:win:x64:dir -- --unsigned
+native/system/packages/darwin-arm64      | [WARN] Unsupported platform: wanted: {"cpu":["arm64"],"os":["darwin"],"libc":["any"]} (current: {"os":"win32","cpu":"x64","libc":"unknown"})
+native/system/packages/darwin-x64        | [WARN] Unsupported platform: wanted: {"cpu":["x64"],"os":["darwin"],"libc":["any"]} (current: {"os":"win32","cpu":"x64","libc":"unknown"})
+native/system/packages/linux-arm64       | [WARN] Unsupported platform: wanted: {"cpu":["arm64"],"os":["linux"],"libc":["any"]} (current: {"os":"win32","cpu":"x64","libc":"unknown"})
+native/system/packages/linux-x64         | [WARN] Unsupported platform: wanted: {"cpu":["x64"],"os":["linux"],"libc":["any"]} (current: {"os":"win32","cpu":"x64","libc":"unknown"})
+packages/computer-use/cua-macos          | [WARN] Unsupported platform: wanted: {"cpu":["any"],"os":["darwin"],"libc":["any"]} (current: {"os":"win32","cpu":"x64","libc":"unknown"})
+$ tsx scripts/package-target.ts win-x64 --dir -- --unsigned
+desktop package: win-x64 builds 0.3.0-rc.4
+DESKTOP_PACKAGING_RECORD D:\a\DeepSeek_Harness\DeepSeek_Harness\apps\desktop\.desktop-build\packaging-runs\2026-12-22T03-20-35.701Z-win2vU
+$ tsx scripts/build.ts --stage-dsh-docs --profile local
+build: TypeScript compiler typescript6 6.0.3
+run-gates: build running 11 gate(s) with 4 worker(s) from 4 available CPU(s).
+run-gates: start native addon
+run-gates: start Computer Use animator
+run-gates: start Host Typert
+run-gates: PASS native addon (1.11s)
+run-gates: PASS Host Typert (17.02s)
+run-gates: start host compiler
+run-gates: PASS Computer Use animator (86.86s)
+run-gates: PASS host compiler (103.82s)
+run-gates: start Host bundle
+run-gates: start host aggregate check
+run-gates: PASS Host bundle (24.93s)
+run-gates: start Desktop bundle
+run-gates: PASS Desktop bundle (3.83s)
+run-gates: start client compiler
+run-gates: PASS host aggregate check (127.27s)
+run-gates: PASS client compiler (103.41s)
+run-gates: start Client bundle
+run-gates: start client aggregate check
+run-gates: PASS Client bundle (26.94s)
+run-gates: start Web build
+run-gates: PASS Web build (4.45s)
+run-gates: PASS client aggregate check (88.71s)
+
+run-gates: 11 passed, 0 failed, 0 skipped in 341.74s.
+build: staged published docs into apps/cli/docs in 1.4s
+build: recorded 463 client artifact(s) with 3 public value(s)
+$ tsx native/shared-texture/scripts/build.ts --arch x64
+   Creating library C:\Users\RUNNER~1\AppData\Local\Temp\dsh-shared-texture-hop-477NZy\node.lib and object C:\Users\RUNNER~1\AppData\Local\Temp\dsh-shared-texture-hop-477NZy\node.exp
+hop.cc
+hop-win32.cc
+win-delay-load.cc
+Generating Code...
+   Creating library C:\Users\RUNNER~1\AppData\Local\Temp\dsh-shared-texture-hop-477NZy\shared-texture-hop.lib and object C:\Users\RUNNER~1\AppData\Local\Temp\dsh-shared-texture-hop-477NZy\shared-texture-hop.exp
+shared-texture: built D:\a\DeepSeek_Harness\DeepSeek_Harness\apps\desktop\lib\native\win32-x64\shared-texture-hop.node
+   Creating library C:\Users\RUNNER~1\AppData\Local\Temp\dsh-shared-texture-ingress-btZlFx\node.lib and object C:\Users\RUNNER~1\AppData\Local\Temp\dsh-shared-texture-ingress-btZlFx\node.exp
+ingress.cc
+ingress-win32.cc
+win-delay-load.cc
+Generating Code...
+   Creating library C:\Users\RUNNER~1\AppData\Local\Temp\dsh-shared-texture-ingress-btZlFx\shared-texture-ingress.lib and object C:\Users\RUNNER~1\AppData\Local\Temp\dsh-shared-texture-ingress-btZlFx\shared-texture-ingress.exp
+shared-texture: built D:\a\DeepSeek_Harness\DeepSeek_Harness\apps\desktop\lib\native\win32-x64\shared-texture-ingress.node
+   Creating library C:\Users\RUNNER~1\AppData\Local\Temp\dsh-frame-forwarding-UVep4h\node.lib and object C:\Users\RUNNER~1\AppData\Local\Temp\dsh-frame-forwarding-UVep4h\node.exp
+receiver.cc
+D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\shared-texture\frame-forwarding\native\receiver.cc(320): warning C4458: declaration of 'id' hides class member
+D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\shared-texture\frame-forwarding\native\receiver.cc(229): note: see declaration of '`anonymous-namespace'::Connection::id'
+transport.cc
+desktop-bridge.cc
+win-delay-load.cc
+Generating Code...
+   Creating library C:\Users\RUNNER~1\AppData\Local\Temp\dsh-frame-forwarding-UVep4h\frame-forwarding.lib and object C:\Users\RUNNER~1\AppData\Local\Temp\dsh-frame-forwarding-UVep4h\frame-forwarding.exp
+shared-texture: built D:\a\DeepSeek_Harness\DeepSeek_Harness\apps\desktop\lib\native\win32-x64\frame-forwarding.node
+$ dotnet publish native/entry/CuaWindows.csproj --configuration Release --runtime win-x64 --self-contained true --output native/bin/win-x64 -p:EnableWindowsTargeting=true
+  Determining projects to restore...
+D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\computer-use\cua-windows\native\protocol\CuaProtocol.csproj : warning NU1903: Package 'System.Text.Json' 11.0.0 has a known high severity vulnerability, https://github.com/advisories/GHSA-jhxf-6qff-p2jg [D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\computer-use\cua-windows\native\entry\CuaWindows.csproj]
+D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\computer-use\cua-windows\native\protocol\CuaProtocol.csproj : warning NU1903: Package 'System.Text.Json' 11.0.0 has a known high severity vulnerability, https://github.com/advisories/GHSA-mr7c-36pq-2g89 [D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\computer-use\cua-windows\native\entry\CuaWindows.csproj]
+  Restored D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\computer-use\cua-windows\native\protocol\CuaProtocol.csproj (in 5.94 sec).
+  Restored D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\computer-use\cua-windows\native\entry\CuaWindows.csproj (in 7.13 sec).
+D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\computer-use\cua-windows\native\protocol\CuaProtocol.csproj : warning NU1903: Package 'System.Text.Json' 11.0.0 has a known high severity vulnerability, https://github.com/advisories/GHSA-jhxf-6qff-p2jg
+D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\computer-use\cua-windows\native\protocol\CuaProtocol.csproj : warning NU1903: Package 'System.Text.Json' 11.0.0 has a known high severity vulnerability, https://github.com/advisories/GHSA-mr7c-36pq-2g89
+  CuaProtocol -> D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\computer-use\cua-windows\native\.build\CuaProtocol\bin\Release\net48\win-x64\CuaProtocol.dll
+  CuaWindows -> D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\computer-use\cua-windows\native\.build\CuaWindows\bin\Release\net48\win-x64\dsh-cua-windows.exe
+  CuaWindows -> D:\a\DeepSeek_Harness\DeepSeek_Harness\packages\computer-use\cua-windows\native\bin\win-x64\
+$ node native/build.mjs --arch x64
+Main.cpp
+C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Tools\MSVC\14.52.37025\include\experimental/coroutine(37): error C2338: static assertion failed: 'error STL1011: The /await compiler option, <experimental/coroutine>, <experimental/generator>, and <experimental/resumable> are deprecated by Microsoft and will be REMOVED SOON. They are superseded by the C++20 <coroutine> and C++23 <generator> headers. You can define _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS to suppress this error for now.'
+file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/packages/computer-use/app-cast/native/build.mjs:29
+  if (result.status !== 0) throw new Error('app-cast: ' + command + ' failed (' + (result.signal ?? result.status) + ')')
+                                 ^
+
+Error: app-cast: cl failed (2)
+    at run (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/packages/computer-use/app-cast/native/build.mjs:29:34)
+    at buildWindows (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/packages/computer-use/app-cast/native/build.mjs:49:3)
+    at file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/packages/computer-use/app-cast/native/build.mjs:75:47
+    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)
+    at async node:internal/modules/esm/loader:647:26
+    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)
+
+Node.js v24.24.0
+[ELIFECYCLE] Command failed with exit code 1.
+Error: desktop package: --dir packages/computer-use/app-cast run build:native --arch x64 failed; evidence: D:\a\DeepSeek_Harness\DeepSeek_Harness\apps\desktop\.desktop-build\packaging-runs\2026-12-22T03-20-35.701Z-win2vU
+    at Object.run (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/packaging-run.mjs:154:15)
+    at processTicksAndRejections (node:internal/process/task_queues:104:5)
+    at executePreparation (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:4099)
+    at file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:5039
+    at packagingStep (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/packaging-step.mjs:19:20)
+    at packageTarget (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:4831)
+    at packagingStep (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/packaging-step.mjs:19:20)
+    at main (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:4:1670)
+    at file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:9259
+desktop package: failed; see D:\a\DeepSeek_Harness\DeepSeek_Harness\apps\desktop\.desktop-build\packaging-runs\2026-12-22T03-20-35.701Z-win2vU/events.jsonl
+D:\a\DeepSeek_Harness\DeepSeek_Harness\apps\desktop:
+[ERR_PNPM_RECURSIVE_RUN_FIRST_FAIL] @deepseek-ai/dsh-desktop@0.3.0-rc.4 package:win:x64:dir: `tsx scripts/package-target.ts win-x64 --dir -- --unsigned`
+Exit status 1
+[ELIFECYCLE] Command failed with exit code 1.
+
+=== packaging journal events.jsonl ===
+{"time":"2026-12-22T03:20:35.709Z","pid":1424,"type":"stage-start","stage":"configuration","stageId":"984f1486-0f78-4814-8b75-53215c1fe928"}
+{"time":"2026-12-22T03:20:35.710Z","pid":1424,"type":"stage-end","stage":"configuration","stageId":"984f1486-0f78-4814-8b75-53215c1fe928","elapsedMs":1.7002999999999702,"success":true}
+{"time":"2026-12-22T03:20:35.711Z","pid":1424,"type":"stage-start","stage":"toolchain","stageId":"ed6728ef-abb2-4dac-b188-8c2b27131e76"}
+{"time":"2026-12-22T03:20:36.235Z","pid":1424,"type":"stage-end","stage":"toolchain","stageId":"ed6728ef-abb2-4dac-b188-8c2b27131e76","elapsedMs":523.5472,"success":true}
+{"time":"2026-12-22T03:20:36.235Z","pid":1424,"type":"stage-start","stage":"windows-package","stageId":"a72530ff-39d9-4ee4-9d83-e6693c4a43c8"}
+{"time":"2026-12-22T03:20:36.238Z","pid":1424,"type":"stage-start","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21"}
+{"time":"2026-12-22T03:20:36.241Z","pid":1424,"type":"stage-spawn","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","childPid":2508}
+{"time":"2026-12-22T03:20:36.699Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stderr","text":"$ tsx scripts/build.ts --stage-dsh-docs --profile local\n"}
+{"time":"2026-12-22T03:20:37.573Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"build: TypeScript compiler typescript6 6.0.3\n"}
+{"time":"2026-12-22T03:20:39.410Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: build running 11 gate(s) with 4 worker(s) from 4 available CPU(s).\n"}
+{"time":"2026-12-22T03:20:39.417Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: start native addon\n"}
+{"time":"2026-12-22T03:20:39.423Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: start Computer Use animator\n"}
+{"time":"2026-12-22T03:20:39.429Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: start Host Typert\n"}
+{"time":"2026-12-22T03:20:40.524Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: PASS native addon (1.11s)\n"}
+{"time":"2026-12-22T03:20:56.441Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: PASS Host Typert (17.02s)\n"}
+{"time":"2026-12-22T03:20:56.446Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: start host compiler\n"}
+{"time":"2026-12-22T03:22:06.279Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: PASS Computer Use animator (86.86s)\n"}
+{"time":"2026-12-22T03:22:40.270Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: PASS host compiler (103.82s)\n"}
+{"time":"2026-12-22T03:22:40.274Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: start Host bundle\n"}
+{"time":"2026-12-22T03:22:40.279Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: start host aggregate check\n"}
+{"time":"2026-12-22T03:23:05.197Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: PASS Host bundle (24.93s)\n"}
+{"time":"2026-12-22T03:23:05.202Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: start Desktop bundle\n"}
+{"time":"2026-12-22T03:23:09.028Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: PASS Desktop bundle (3.83s)\n"}
+{"time":"2026-12-22T03:23:09.034Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: start client compiler\n"}
+{"time":"2026-12-22T03:24:47.547Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: PASS host aggregate check (127.27s)\n"}
+{"time":"2026-12-22T03:24:52.439Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: PASS client compiler (103.41s)\n"}
+{"time":"2026-12-22T03:24:52.444Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: start Client bundle\n"}
+{"time":"2026-12-22T03:24:52.448Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: start client aggregate check\n"}
+{"time":"2026-12-22T03:25:19.381Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: PASS Client bundle (26.94s)\n"}
+{"time":"2026-12-22T03:25:19.385Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: start Web build\n"}
+{"time":"2026-12-22T03:25:23.835Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: PASS Web build (4.45s)\n"}
+{"time":"2026-12-22T03:26:21.159Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"run-gates: PASS client aggregate check (88.71s)\n"}
+{"time":"2026-12-22T03:26:21.160Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"\nrun-gates: 11 passed, 0 failed, 0 skipped in 341.74s.\n"}
+{"time":"2026-12-22T03:26:22.543Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"build: staged published docs into apps/cli/docs in 1.4s\n"}
+{"time":"2026-12-22T03:26:23.001Z","pid":1424,"type":"output","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","stream":"stdout","text":"build: recorded 463 client artifact(s) with 3 public value(s)\n"}
+{"time":"2026-12-22T03:26:23.060Z","pid":1424,"type":"stage-end","stage":"run build --profile local","stageId":"63f67a6e-84d7-4694-adff-42ff6b9b6a21","elapsedMs":346812.0124,"code":0,"signal":null,"timedOut":false,"fatalObserved":false,"launchError":false,"outputError":false,"terminationError":false}
+{"time":"2026-12-22T03:26:23.061Z","pid":1424,"type":"stage-start","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381"}
+{"time":"2026-12-22T03:26:23.065Z","pid":1424,"type":"stage-spawn","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","childPid":6004}
+{"time":"2026-12-22T03:26:23.553Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stderr","text":"$ tsx native/shared-texture/scripts/build.ts --arch x64\n"}
+{"time":"2026-12-22T03:26:32.488Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"   Creating library C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-shared-texture-hop-477NZy\\node.lib and object C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-shared-texture-hop-477NZy\\node.exp\r\n"}
+{"time":"2026-12-22T03:26:32.922Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"hop.cc\r\n"}
+{"time":"2026-12-22T03:26:37.337Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"hop-win32.cc\r\n"}
+{"time":"2026-12-22T03:26:40.201Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"win-delay-load.cc\r\n"}
+{"time":"2026-12-22T03:26:40.411Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"Generating Code...\r\n"}
+{"time":"2026-12-22T03:26:42.550Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"   Creating library C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-shared-texture-hop-477NZy\\shared-texture-hop.lib and object C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-shared-texture-hop-477NZy\\shared-texture-hop.exp\r\n"}
+{"time":"2026-12-22T03:26:42.600Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"shared-texture: built D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\apps\\desktop\\lib\\native\\win32-x64\\shared-texture-hop.node\n"}
+{"time":"2026-12-22T03:26:42.617Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"   Creating library C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-shared-texture-ingress-btZlFx\\node.lib and object C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-shared-texture-ingress-btZlFx\\node.exp\r\n"}
+{"time":"2026-12-22T03:26:42.652Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"ingress.cc\r\n"}
+{"time":"2026-12-22T03:26:43.052Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"ingress-win32.cc\r\n"}
+{"time":"2026-12-22T03:26:44.584Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"win-delay-load.cc\r\n"}
+{"time":"2026-12-22T03:26:44.755Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"Generating Code...\r\n"}
+{"time":"2026-12-22T03:26:45.527Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"   Creating library C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-shared-texture-ingress-btZlFx\\shared-texture-ingress.lib and object C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-shared-texture-ingress-btZlFx\\shared-texture-ingress.exp\r\n"}
+{"time":"2026-12-22T03:26:45.572Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"shared-texture: built D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\apps\\desktop\\lib\\native\\win32-x64\\shared-texture-ingress.node\n"}
+{"time":"2026-12-22T03:26:45.589Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"   Creating library C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-frame-forwarding-UVep4h\\node.lib and object C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-frame-forwarding-UVep4h\\node.exp\r\n"}
+{"time":"2026-12-22T03:26:45.745Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"receiver.cc\r\n"}
+{"time":"2026-12-22T03:26:47.141Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\shared-texture\\frame-forwarding\\native\\receiver.cc(320): warning C4458: declaration of 'id' hides class member\r\n"}
+{"time":"2026-12-22T03:26:47.142Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\shared-texture\\frame-forwarding\\native\\receiver.cc(229): note: see declaration of '`anonymous-namespace'::Connection::id'\r\n"}
+{"time":"2026-12-22T03:26:47.774Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"transport.cc\r\n"}
+{"time":"2026-12-22T03:26:49.162Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"desktop-bridge.cc\r\n"}
+{"time":"2026-12-22T03:26:49.552Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"win-delay-load.cc\r\n"}
+{"time":"2026-12-22T03:26:49.704Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"Generating Code...\r\n"}
+{"time":"2026-12-22T03:26:53.078Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"   Creating library C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-frame-forwarding-UVep4h\\frame-forwarding.lib and object C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\dsh-frame-forwarding-UVep4h\\frame-forwarding.exp\r\n"}
+{"time":"2026-12-22T03:26:53.130Z","pid":1424,"type":"output","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","stream":"stdout","text":"shared-texture: built D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\apps\\desktop\\lib\\native\\win32-x64\\frame-forwarding.node\n"}
+{"time":"2026-12-22T03:26:53.171Z","pid":1424,"type":"stage-end","stage":"run build:native --arch x64","stageId":"85d6e4bc-3620-4297-a8c4-97be50045381","elapsedMs":30110.451899999985,"code":0,"signal":null,"timedOut":false,"fatalObserved":false,"launchError":false,"outputError":false,"terminationError":false}
+{"time":"2026-12-22T03:26:53.173Z","pid":1424,"type":"stage-start","stage":"windows:cua-helper","stageId":"e6c46d5d-a589-4be6-9196-42907048ec4d"}
+{"time":"2026-12-22T03:26:53.174Z","pid":1424,"type":"stage-start","stage":"--dir packages/computer-use/cua-windows run build:native:x64","stageId":"ee6cd257-eb79-4dbf-a4c0-a7c2fc043bb5"}
+{"time":"2026-12-22T03:26:53.177Z","pid":1424,"type":"stage-spawn","stage":"--dir packages/computer-use/cua-windows run build:native:x64","stageId":"ee6cd257-eb79-4dbf-a4c0-a7c2fc043bb5","childPid":4940}
+{"time":"2026-12-22T03:26:53.607Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/cua-windows run build:native:x64","stageId":"ee6cd257-eb79-4dbf-a4c0-a7c2fc043bb5","stream":"stderr","text":"$ dotnet publish native/entry/CuaWindows.csproj --configuration Release --runtime win-x64 --self-contained true --output native/bin/win-x64 -p:EnableWindowsTargeting=true\n"}
+{"time":"2026-12-22T03:26:53.978Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/cua-windows run build:native:x64","stageId":"ee6cd257-eb79-4dbf-a4c0-a7c2fc043bb5","stream":"stdout","text":"  Determining projects to restore...\r\n"}
+{"time":"2026-12-22T03:26:59.975Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/cua-windows run build:native:x64","stageId":"ee6cd257-eb79-4dbf-a4c0-a7c2fc043bb5","stream":"stdout","text":"D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\computer-use\\cua-windows\\native\\protocol\\CuaProtocol.csproj : warning NU1903: Package 'System.Text.Json' 11.0.0 has a known high severity vulnerability, https://github.com/advisories/GHSA-jhxf-6qff-p2jg [D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\computer-use\\cua-windows\\native\\entry\\CuaWindows.csproj]\r\nD:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\computer-use\\cua-windows\\native\\protocol\\CuaProtocol.csproj : warning NU1903: Package 'System.Text.Json' 11.0.0 has a known high severity vulnerability, https://github.com/advisories/GHSA-mr7c-36pq-2g89 [D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\computer-use\\cua-windows\\native\\entry\\CuaWindows.csproj]\r\n  Restored D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\computer-use\\cua-windows\\native\\protocol\\CuaProtocol.csproj (in 5.94 sec).\r\n"}
+{"time":"2026-12-22T03:27:01.181Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/cua-windows run build:native:x64","stageId":"ee6cd257-eb79-4dbf-a4c0-a7c2fc043bb5","stream":"stdout","text":"  Restored D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\computer-use\\cua-windows\\native\\entry\\CuaWindows.csproj (in 7.13 sec).\r\n"}
+{"time":"2026-12-22T03:27:01.497Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/cua-windows run build:native:x64","stageId":"ee6cd257-eb79-4dbf-a4c0-a7c2fc043bb5","stream":"stdout","text":"D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\computer-use\\cua-windows\\native\\protocol\\CuaProtocol.csproj : warning NU1903: Package 'System.Text.Json' 11.0.0 has a known high severity vulnerability, https://github.com/advisories/GHSA-jhxf-6qff-p2jg\r\nD:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\computer-use\\cua-windows\\native\\protocol\\CuaProtocol.csproj : warning NU1903: Package 'System.Text.Json' 11.0.0 has a known high severity vulnerability, https://github.com/advisories/GHSA-mr7c-36pq-2g89\r\n"}
+{"time":"2026-12-22T03:27:01.816Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/cua-windows run build:native:x64","stageId":"ee6cd257-eb79-4dbf-a4c0-a7c2fc043bb5","stream":"stdout","text":"  CuaProtocol -> D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\computer-use\\cua-windows\\native\\.build\\CuaProtocol\\bin\\Release\\net48\\win-x64\\CuaProtocol.dll\r\n"}
+{"time":"2026-12-22T03:27:05.274Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/cua-windows run build:native:x64","stageId":"ee6cd257-eb79-4dbf-a4c0-a7c2fc043bb5","stream":"stdout","text":"  CuaWindows -> D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\computer-use\\cua-windows\\native\\.build\\CuaWindows\\bin\\Release\\net48\\win-x64\\dsh-cua-windows.exe\r\n"}
+{"time":"2026-12-22T03:27:05.282Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/cua-windows run build:native:x64","stageId":"ee6cd257-eb79-4dbf-a4c0-a7c2fc043bb5","stream":"stdout","text":"  CuaWindows -> D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\packages\\computer-use\\cua-windows\\native\\bin\\win-x64\\\r\n"}
+{"time":"2026-12-22T03:27:05.331Z","pid":1424,"type":"stage-end","stage":"--dir packages/computer-use/cua-windows run build:native:x64","stageId":"ee6cd257-eb79-4dbf-a4c0-a7c2fc043bb5","elapsedMs":12157.069400000037,"code":0,"signal":null,"timedOut":false,"fatalObserved":false,"launchError":false,"outputError":false,"terminationError":false}
+{"time":"2026-12-22T03:27:05.331Z","pid":1424,"type":"stage-end","stage":"windows:cua-helper","stageId":"e6c46d5d-a589-4be6-9196-42907048ec4d","elapsedMs":12158.2892,"success":true}
+{"time":"2026-12-22T03:27:05.332Z","pid":1424,"type":"stage-start","stage":"windows:app-cast-helper","stageId":"41477669-9243-4ba1-9db7-ff83b9335d31"}
+{"time":"2026-12-22T03:27:06.921Z","pid":1424,"type":"stage-start","stage":"--dir packages/computer-use/app-cast run build:native --arch x64","stageId":"4dd1b462-309c-478b-a386-46c1d55a453a"}
+{"time":"2026-12-22T03:27:06.924Z","pid":1424,"type":"stage-spawn","stage":"--dir packages/computer-use/app-cast run build:native --arch x64","stageId":"4dd1b462-309c-478b-a386-46c1d55a453a","childPid":4564}
+{"time":"2026-12-22T03:27:07.398Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/app-cast run build:native --arch x64","stageId":"4dd1b462-309c-478b-a386-46c1d55a453a","stream":"stderr","text":"$ node native/build.mjs --arch x64\n"}
+{"time":"2026-12-22T03:27:07.479Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/app-cast run build:native --arch x64","stageId":"4dd1b462-309c-478b-a386-46c1d55a453a","stream":"stdout","text":"Main.cpp\r\n"}
+{"time":"2026-12-22T03:27:56.253Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/app-cast run build:native --arch x64","stageId":"4dd1b462-309c-478b-a386-46c1d55a453a","stream":"stdout","text":"C:\\Program Files\\Microsoft Visual Studio\\18\\Enterprise\\VC\\Tools\\MSVC\\14.52.37025\\include\\experimental/coroutine(37): error C2338: static assertion failed: 'error STL1011: The /await compiler option, <experimental/coroutine>, <experimental/generator>, and <experimental/resumable> are deprecated by Microsoft and will be REMOVED SOON. They are superseded by the C++20 <coroutine> and C++23 <generator> headers. You can define _SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS to suppress this error for now.'\r\n"}
+{"time":"2026-12-22T03:27:57.814Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/app-cast run build:native --arch x64","stageId":"4dd1b462-309c-478b-a386-46c1d55a453a","stream":"stderr","text":"file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/packages/computer-use/app-cast/native/build.mjs:29\r\n  if (result.status !== 0) throw new Error('app-cast: ' + command + ' failed (' + (result.signal ?? result.status) + ')')\r\n                                 ^\r\n\r\nError: app-cast: cl failed (2)\r\n    at run (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/packages/computer-use/app-cast/native/build.mjs:29:34)\r\n    at buildWindows (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/packages/computer-use/app-cast/native/build.mjs:49:3)\r\n    at file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/packages/computer-use/app-cast/native/build.mjs:75:47\r\n    at ModuleJob.run (node:internal/modules/esm/module_job:561:25)\r\n    at async node:internal/modules/esm/loader:647:26\r\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:101:5)\r\n"}
+{"time":"2026-12-22T03:27:57.815Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/app-cast run build:native --arch x64","stageId":"4dd1b462-309c-478b-a386-46c1d55a453a","stream":"stderr","text":"\r\nNode.js v24.24.0\r\n"}
+{"time":"2026-12-22T03:27:57.842Z","pid":1424,"type":"output","stage":"--dir packages/computer-use/app-cast run build:native --arch x64","stageId":"4dd1b462-309c-478b-a386-46c1d55a453a","stream":"stdout","text":"[ELIFECYCLE] Command failed with exit code 1.\n"}
+{"time":"2026-12-22T03:27:57.858Z","pid":1424,"type":"stage-end","stage":"--dir packages/computer-use/app-cast run build:native --arch x64","stageId":"4dd1b462-309c-478b-a386-46c1d55a453a","elapsedMs":50935.283800000034,"code":1,"signal":null,"timedOut":false,"fatalObserved":false,"launchError":false,"outputError":false,"terminationError":false}
+{"time":"2026-12-22T03:27:57.861Z","pid":1424,"type":"stage-end","stage":"windows:app-cast-helper","stageId":"41477669-9243-4ba1-9db7-ff83b9335d31","elapsedMs":52525.96429999999,"success":false,"error":"Error: desktop package: --dir packages/computer-use/app-cast run build:native --arch x64 failed; evidence: D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\apps\\desktop\\.desktop-build\\packaging-runs\\2026-12-22T03-20-35.701Z-win2vU\n    at Object.run (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/packaging-run.mjs:154:15)\n    at processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at executePreparation (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:4099)\n    at file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:5039\n    at packagingStep (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/packaging-step.mjs:19:20)\n    at packageTarget (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:4831)\n    at packagingStep (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/packaging-step.mjs:19:20)\n    at main (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:4:1670)\n    at file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:9259"}
+{"time":"2026-12-22T03:27:57.861Z","pid":1424,"type":"stage-end","stage":"windows-package","stageId":"a72530ff-39d9-4ee4-9d83-e6693c4a43c8","elapsedMs":441613.0119,"success":false,"error":"Error: desktop package: --dir packages/computer-use/app-cast run build:native --arch x64 failed; evidence: D:\\a\\DeepSeek_Harness\\DeepSeek_Harness\\apps\\desktop\\.desktop-build\\packaging-runs\\2026-12-22T03-20-35.701Z-win2vU\n    at Object.run (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/packaging-run.mjs:154:15)\n    at processTicksAndRejections (node:internal/process/task_queues:104:5)\n    at executePreparation (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:4099)\n    at file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:5039\n    at packagingStep (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/packaging-step.mjs:19:20)\n    at packageTarget (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:4831)\n    at packagingStep (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/packaging-step.mjs:19:20)\n    at main (file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:4:1670)\n    at file:///D:/a/DeepSeek_Harness/DeepSeek_Harness/apps/desktop/scripts/package-target.ts:6:9259"}
