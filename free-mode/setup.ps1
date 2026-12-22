@@ -244,15 +244,45 @@ try {
             if ($NoOllamaInstall) {
                 throw "Ollama не найден. Установите: https://ollama.com/download/windows и повторите запуск."
             }
+            $installed = $false
             $winget = Get-Command winget -ErrorAction SilentlyContinue
-            if (-not $winget) {
-                throw "winget не найден. Установите Ollama вручную: https://ollama.com/download/windows и повторите запуск."
+            if ($winget) {
+                Write-Host '    Установка Ollama через winget...'
+                Invoke-Native { & winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements }
+                if ($LASTEXITCODE -eq 0) { $installed = $true }
+                else { Write-Wrn "winget завершился с кодом $LASTEXITCODE — пробую прямую загрузку установщика." }
+            } else {
+                Write-Wrn 'winget не найден — скачиваю установщик Ollama напрямую (официальный GitHub Releases).'
             }
-            Write-Host '    Установка Ollama через winget...'
-            Invoke-Native { & winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements }
-            if ($LASTEXITCODE -ne 0) { throw "winget завершился с кодом $LASTEXITCODE." }
-            $ollama = Get-OllamaExe
-            if (-not $ollama) { throw "Ollama установлен, но бинарь не найден. Перезапустите скрипт в новом окне терминала." }
+            if (-not $installed) {
+                # Фолбэк без winget: официальный latest-редирект Ollama.
+                $setupUrl = 'https://github.com/ollama/ollama/releases/latest/download/OllamaSetup.exe'
+                $setupPath = Join-Path $env:TEMP 'OllamaSetup.exe'
+                Write-Host "    Загрузка установщика (~300-700 МБ, один раз): $setupUrl"
+                $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+                if ($curl) {
+                    Invoke-Native { & curl.exe -L --retry 3 --connect-timeout 30 -o $setupPath $setupUrl }
+                } else {
+                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                    Invoke-WebRequest -Uri $setupUrl -OutFile $setupPath -UseBasicParsing
+                }
+                if ((-not (Test-Path $setupPath)) -or ((Get-Item $setupPath).Length -lt 50MB)) {
+                    throw "Не удалось скачать установщик Ollama. Скачайте вручную: https://ollama.com/download/windows и повторите запуск (скрипт подхватит уже установленный Ollama)."
+                }
+                Write-Ok "Установщик загружен: $setupPath"
+                Write-Host '    Установка Ollama (если появится мастер установки — следуйте его шагам)...'
+                Start-Process -FilePath $setupPath -ArgumentList '/S' -Wait -PassThru | Out-Null
+                $ollama = Get-OllamaExe
+                if (-not $ollama) {
+                    # Тихий режим не сработал — обычный мастер.
+                    Write-Wrn 'Тихий режим не подтвердился — открываю мастер установки Ollama.'
+                    Start-Process -FilePath $setupPath -Wait
+                    $ollama = Get-OllamaExe
+                }
+            } else {
+                $ollama = Get-OllamaExe
+            }
+            if (-not $ollama) { throw "Ollama не установлен. Скачайте вручную: https://ollama.com/download/windows и повторите запуск." }
         }
         Write-Ok "Ollama: $ollama"
 
