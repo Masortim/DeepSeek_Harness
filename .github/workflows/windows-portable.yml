@@ -236,10 +236,10 @@ jobs:
           }
           Copy-Item -Path $freeModeSrc -Destination $unpacked -Recurse -Force
           # One-click launcher next to the exe (the out-of-the-box entry point).
-          if (-not (Test-Path (Join-Path $freeModeSrc 'Start-Free-Mode.bat'))) {
-            throw "Start-Free-Mode.bat not found at $freeModeSrc"
+          foreach ($bat in 'Start-Free-Mode.bat', 'Start-Cloud-Mode.bat') {
+            if (-not (Test-Path (Join-Path $freeModeSrc $bat))) { throw "$bat not found at $freeModeSrc" }
+            Copy-Item -Path (Join-Path $freeModeSrc $bat) -Destination $unpacked -Force
           }
-          Copy-Item -Path (Join-Path $freeModeSrc 'Start-Free-Mode.bat') -Destination $unpacked -Force
           Write-Host ("Bundled free-mode: " + ((Get-ChildItem (Join-Path $unpacked 'free-mode')).Name -join ', '))
 
           # Bundle portable Ollama (предустановлена в релизе - установка на машине не нужна).
@@ -340,6 +340,8 @@ jobs:
                и откроет приложение. Сама Ollama УЖЕ в архиве (папка ollama\)
                - ставить ничего не нужно; первый запуск скачивает только
                модель (10-30 минут), повторные - мгновенные.
+               Слабый компьютер? Start-Cloud-Mode.bat - большие модели в облаке
+               Ollama (ПЛАТНО, нужен аккаунт ollama.com, запросы уходят в сеть).
             3. Либо запустите DeepSeek Harness.exe напрямую - тогда нужен
                ключ DeepSeek API или вход в аккаунт DeepSeek (баланс - в
                "Настройки" -> "Аккаунт").
@@ -355,6 +357,8 @@ jobs:
                Ollama itself is ALREADY in the archive (ollama\ folder) -
                nothing to install; the first run downloads only the model
                (10-30 minutes), later runs are instant.
+               Slow PC? Start-Cloud-Mode.bat - large models in Ollama Cloud
+               (PAID, needs an ollama.com account, requests leave your PC).
             3. Or run DeepSeek Harness.exe directly - that path needs a DeepSeek
                API key or DeepSeek account sign-in (top up in Settings -> Account).
             4. This build is unsigned: SmartScreen may warn about an unknown
@@ -462,6 +466,8 @@ jobs:
           2. Распакуйте в любую папку - установка не требуется.
           3. **Бесплатно, безлимитно, без баланса и квот**: запустите ``Start-Free-Mode.bat``
              (Ollama уже в архиве; первый запуск скачивает только модель, повторные - мгновенные).
+             Для слабого компьютера: ``Start-Cloud-Mode.bat`` - большие модели в облаке Ollama
+             (**платно**, нужен аккаунт ollama.com, запросы уходят на серверы Ollama).
              Или ``DeepSeek Harness.exe`` напрямую - тогда нужен ключ DeepSeek API или вход в аккаунт.
           4. Сборка **не подписана**: SmartScreen может показать предупреждение - ``Подробнее`` -> ``Всё равно запустить``.
 
@@ -538,6 +544,7 @@ jobs:
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'free-mode/setup.ps1'
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'free-mode/free-mode-lib.ps1'
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'Start-Free-Mode.bat'
+          unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'Start-Cloud-Mode.bat'
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'ollama/ollama.exe'
           unzip -o -j DeepSeek-Harness-*-win-x64-portable.zip 'DeepSeek Harness.exe' -d extracted >/dev/null
           magic=$(head -c 2 "extracted/DeepSeek Harness.exe")

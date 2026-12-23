@@ -27,7 +27,7 @@ jobs:
   e2e:
     name: Настоящие Ollama, модель и dsh
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 80
     env:
       DSH_HOME: ${{ github.workspace }}\dsh-home
       DSH_TELEMETRY_DISABLED: "1"
@@ -93,7 +93,7 @@ jobs:
           if ((Get-Content "$env:DSH_HOME\cordis.patch.yml" -Raw) -match 'ollama-cloud') { throw 'конфиг изменён без входа' }
       - name: "Облако: вход, настройка и ответ dsh (облако поддельное)"
         shell: pwsh
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: |
           $dsh = "$env:RUNNER_TEMP\dsh\node_modules\.bin\dsh.cmd"
           $sent = "$env:RUNNER_TEMP\cloud.log"
@@ -103,7 +103,7 @@ jobs:
           $env:OLLAMA_HOST = '127.0.0.1:11500'; $env:OLLAMA_CLOUD_BASE_URL = 'http://127.0.0.1:11600'
           Start-Process $exe -ArgumentList serve -WindowStyle Hidden
           Remove-Item Env:OLLAMA_HOST, Env:OLLAMA_CLOUD_BASE_URL
-          Start-Process node -ArgumentList 'tests\fake-cloud.mjs', $sent, 'kimi-k3' -WindowStyle Hidden
+          Start-Process node -ArgumentList 'tests\fake-cloud.mjs', $sent, 'glm-5.4' -WindowStyle Hidden
           Start-Sleep 8
           function Setup { powershell -NoProfile -ExecutionPolicy Bypass -File free-mode\setup.ps1 @args | Out-Host; $script:code = $LASTEXITCODE }
           function Patch { Get-Content "$env:DSH_HOME\cordis.patch.yml" -Raw }
@@ -113,22 +113,25 @@ jobs:
           Copy-Item free-mode\last-run.log cloud-run.log
           if ($code -ne 0) { throw 'облачный режим не настроился' }
           if ((Patch) -notmatch 'provider: ollama-cloud') { throw 'облачная модель не стала основной' }
+          if ((Patch) -notmatch 'contextWindow: 1048576') { throw 'параметры моделей не получены' }
           Ask
           Write-Host "::notice title=dsh cloud::код $code, ответ: $out%0A$((Get-Content $sent) -join '%0A')"
           if ($code -ne 0 -or $out -notmatch 'hello from cloud') { throw 'dsh не получил ответ облака' }
 
           # Каждая модель списка должна приниматься dsh, а не только основная.
           $patch = Patch
-          foreach ($id in [regex]::Matches($patch, '- id: "([^"]+cloud)"') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Last 3) {
+          $ids = @([regex]::Matches($patch, '- id: "([^"]+cloud)"') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -ne 'glm-5.4:cloud' })
+          foreach ($id in $ids) {
             [regex]::Replace($patch, '(?s)(provider: ollama-cloud\s+model: ")[^"]+', "`${1}$id") | Set-Content "$env:DSH_HOME\cordis.patch.yml" -NoNewline
             Ask
             if ($out -notmatch 'hello from cloud') { throw "dsh отклонил $id`: $out" }
           }
+          Write-Host "::notice title=все облачные модели::$((Get-Content $sent | Select-Object -Last 100) -join '%0A')"
           $patch | Set-Content "$env:DSH_HOME\cordis.patch.yml" -NoNewline
 
-          Setup -CloudModel kimi-k3
+          Setup -CloudModel glm-5.4
           if ($code -ne 1 -or (Get-Content free-mode\last-run.log -Raw) -notmatch 'insufficient credits') { throw 'нехватка кредитов не замечена' }
-          if ((Patch) -match 'model: "kimi-k3') { throw 'конфиг переключён на недоступную модель' }
+          if ((Patch) -match 'model: "glm-5.4') { throw 'конфиг переключён на недоступную модель' }
 
           Setup
           if ($code -ne 0) { throw 'возврат в бесплатный режим не прошёл' }

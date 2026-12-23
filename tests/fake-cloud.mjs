@@ -15,7 +15,11 @@ const json = (res, status, body) => { res.writeHead(status, { 'content-type': 'a
 http.createServer(async (req, res) => {
   const text = (await read(req)).toString()
   if (req.url.startsWith('/api/balance')) return json(res, 200, { included: { balance_usd: 0 }, purchased: { balance_usd: 12.5 } })
-  if (!req.url.startsWith('/v1/chat/completions')) return json(res, 404, { error: 'not found' })
+  if (!req.url.startsWith('/v1/chat/completions')) {
+    // Описания моделей открыты всем - берём настоящие.
+    const real = await fetch('https://ollama.com' + req.url, { method: req.method, headers: { 'content-type': 'application/json' }, body: text || undefined })
+    return json(res, real.status, await real.json().catch(() => ({ error: 'bad reply' })))
+  }
   const body = JSON.parse(text)
   fs.appendFileSync(log, JSON.stringify({ model: body.model, effort: body.reasoning_effort ?? null, max: body.max_completion_tokens ?? body.max_tokens, tools: body.tools?.length ?? 0 }) + '\n')
   if (body.model === denied) return json(res, 402, { error: { message: 'insufficient credits' } })

@@ -110,7 +110,7 @@ function Show([string]$Thinking, [int]$Context = 1048576) {
     "{`"capabilities`":[`"completion`",`"tools`",`"thinking`",`"vision`"],`"model_info`":{`"general.architecture`":`"x`",`"x.context_length`":$Context},`"thinking`":$Thinking}" | ConvertFrom-Json
 }
 $deepseek = New-CloudModel 'deepseek-v4.1-flash' (Show '{"values":[false,"low","high","max"],"default":"high"}')
-Check 'облако: окно и ответ' "$($deepseek.context)/$($deepseek.maxTokens)" '1048576/131072'
+Check 'облако: окно и ответ' "$($deepseek.context)/$($deepseek.maxTokens)" '1048576/65536'
 Check 'облако: уровни' ($deepseek.levels -join ' ') 'off=none low=low high=high max=max'
 Check 'облако: только вкл/выкл' ((New-CloudModel 'g' (Show '{"values":[false,true],"default":false}')).levels -join ' ') 'off=none high=high'
 Check 'облако: нет high' ((New-CloudModel 'q' (Show '{"values":[false,"low","xhigh"],"default":"xhigh"}')).levels -join ' ') 'off=none low=low high=xhigh xhigh=xhigh'

@@ -378,7 +378,8 @@ function Invoke-Http([string]$Method, [string]$Url, [object]$Body = $null, [int]
     return [pscustomobject]@{ Status = [int]$response.StatusCode; Body = $parsed; Error = [string]$message }
 }
 
-# Находит Ollama, при необходимости ставит. Возвращает путь к ollama.exe.
+# Находит Ollama, при необходимости ставит. Возвращает путь к ollama.exe
+# (поэтому вывод установщиков идёт в Out-Host, а не в результат функции).
 function Install-Ollama {
     $found = Get-OllamaExe
     if ($found) { return $found }
@@ -389,7 +390,7 @@ function Install-Ollama {
     $winget = Get-Command winget -ErrorAction SilentlyContinue
     if ($winget) {
         Write-Host '    Установка Ollama через winget...'
-        Invoke-Native { & winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements }
+        Invoke-Native { & winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements } | Out-Host
         if ($LASTEXITCODE -eq 0) { $installed = $true }
         else { Write-Wrn "winget завершился с кодом $LASTEXITCODE — пробую прямую загрузку установщика." }
     } else {
@@ -402,7 +403,7 @@ function Install-Ollama {
         Write-Host "    Загрузка установщика (~300-700 МБ, один раз): $setupUrl"
         $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
         if ($curl) {
-            Invoke-Native { & curl.exe -L --retry 3 --connect-timeout 30 -o $setupPath $setupUrl }
+            Invoke-Native { & curl.exe -L --retry 3 --connect-timeout 30 -o $setupPath $setupUrl } | Out-Host
         } else {
             [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
             Invoke-WebRequest -Uri $setupUrl -OutFile $setupPath -UseBasicParsing
@@ -462,7 +463,8 @@ function Get-CloudCatalog([object]$Cached) {
     }
     $names = @(Select-CloudModelNames @($list.Body.models))
     if ($names.Count -eq 0) { throw 'В облаке Ollama не нашлось моделей с поддержкой инструментов.' }
-    if ($Cached -and -not $Full -and ((@($Cached.models) | ForEach-Object { $_.name }) -join ' ') -ceq ($names -join ' ')) { return @($Cached.models) }
+    $sameList = $Cached -and ((@($Cached.models) | ForEach-Object { $_.name }) -join ' ') -ceq ($names -join ' ')
+    if ($sameList -and -not $Full -and @($Cached.models | Where-Object { -not $_.known }).Count -eq 0) { return @($Cached.models) }
 
     Write-Host "    Уточняю параметры моделей ($($names.Count))..."
     $models = @()
@@ -711,11 +713,14 @@ try {
         Write-Step '[быстро] Модель уже подобрана для этого компьютера'
         $resolved = $state.model
         Write-Ok "Модель: $resolved"
-        # Конфиг мог остаться от облачного режима: возвращаем локальную модель.
-        $canThink = Test-ModelCanThink $resolved
-        $written = Write-DshConfig $resolved $canThink ($canThink -and $state.genTps -ge $ThinkMinTps) $cloudState ''
-        $state | Add-Member -NotePropertyName configManual -NotePropertyValue ($written -eq 'manual') -Force
-        Save-State $statePath $state
+        # Дописываем только недостающее. Чужую модель в конфиге оставил облачный
+        # режим (или файл удалён): возвращаем локальную.
+        if (-not $state.configManual -and (Get-ConfiguredModel $patchPath) -ne $resolved) {
+            $canThink = Test-ModelCanThink $resolved
+            $written = Write-DshConfig $resolved $canThink ($canThink -and $state.genTps -ge $ThinkMinTps) $cloudState ''
+            $state | Add-Member -NotePropertyName configManual -NotePropertyValue ($written -eq 'manual') -Force
+            Save-State $statePath $state
+        }
         Write-KeyStub
         if (-not $SkipProbe) {
             Write-Step '[быстро] Проверка инференса'

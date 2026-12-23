@@ -301,8 +301,10 @@ function New-CloudModel([string]$Name, [object]$Show) {
     # его нет, отправляем её собственный уровень по умолчанию.
     $levels = @()
     if (@($values | Where-Object { $_ -is [bool] -and -not $_ }).Count -gt 0) { $levels += 'off=none' }
+    # Только строки: в PowerShell `$true -eq 'low'` истинно.
+    $named = @($values | Where-Object { $_ -is [string] })
     foreach ($level in 'minimal', 'low', 'medium', 'high', 'xhigh', 'max') {
-        if ($values -ccontains $level) { $levels += "$level=$level" }
+        if ($named -ccontains $level) { $levels += "$level=$level" }
         elseif ($level -eq 'high') {
             $wire = 'high'
             if ($default -is [string] -and $default -match '^[a-z]+$') { $wire = $default }
@@ -312,9 +314,10 @@ function New-CloudModel([string]$Name, [object]$Show) {
     [pscustomobject]@{
         id = (ConvertTo-CloudRef $Name); name = $Name; context = $context
         # dsh сжимает чат, пока ему хватает окна за вычетом ответа и запаса 64К,
-        # поэтому на ответ отдаём восьмую часть (так же считает сама Ollama).
-        maxTokens = [int][math]::Floor($context / 8)
-        vision = $vision; levels = $levels
+        # поэтому на ответ отдаём восьмую часть (так же считает сама Ollama), но не
+        # больше 64К: предел ответа каждой модели Ollama не сообщает.
+        maxTokens = [int][math]::Min(65536, [math]::Floor($context / 8))
+        vision = $vision; levels = $levels; known = [bool]$Show
     }
 }
 
