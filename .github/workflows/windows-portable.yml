@@ -210,6 +210,7 @@ jobs:
         id: pack
         run: |
           $ErrorActionPreference = 'Stop'
+          try {
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $sourceCommit = (git rev-parse HEAD).Trim()
 
@@ -310,8 +311,14 @@ jobs:
           New-Item -ItemType Directory -Path $ollamaDest -Force | Out-Null
           Copy-Item -Path (Join-Path $ollamaSrc '*') -Destination $ollamaDest -Recurse -Force
           if (-not (Test-Path (Join-Path $ollamaDest 'ollama.exe'))) { throw 'bundled ollama\ollama.exe missing after copy' }
-          $ollamaSizeMB = [math]::Round((Get-ChildItem -Path $ollamaDest -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
+          $ollamaFiles = Get-ChildItem -Path $ollamaDest -Recurse -File
+          $ollamaSizeMB = [math]::Round(($ollamaFiles | Measure-Object Length -Sum).Sum / 1MB, 1)
           Write-BuildNote "Ollama bundle: done -> ollama\ ($ollamaSizeMB MB, sha256 verified: $checksumVerified)"
+          # Expose the heavy hitters as annotations so size problems are diagnosable without logs.
+          foreach ($f in ($ollamaFiles | Where-Object { $_.Length -gt 100MB } | Sort-Object Length -Descending | Select-Object -First 15)) {
+            $rel = $f.FullName.Substring($ollamaDest.Length + 1)
+            Write-Host "::notice title=Ollama large file::$rel - $([math]::Round($f.Length / 1MB, 1)) MB"
+          }
 
           @'
           DeepSeek Harness - portable build for Windows x64
@@ -396,6 +403,12 @@ jobs:
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "directory=$stage" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } catch {
+            $msg = ($_.Exception.Message -replace '[\r\n]+', ' | ')
+            Write-Host "::error title=Portable pack failed::$msg"
+            if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "PACK FAILED: $msg" }
+            exit 1
+          }
 
       - name: Upload portable build artifact
         uses: actions/upload-artifact@v7.0.1
