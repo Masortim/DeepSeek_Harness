@@ -262,26 +262,102 @@ function Test-SpeedAcceptable([double]$PromptTps, [double]$GenTps) {
     return ($GenTps -ge $script:AcceptGenTps -and (Get-FirstAnswerSec $PromptTps $GenTps) -le $script:AcceptFirstAnswerSec)
 }
 
+# ---------------------------------------------------------- облачные модели
+
+# Имена приходят с ollama.com/api/tags (gemma4:31b), а местный сервер отправляет
+# в облако только имена с пометкой: gemma4:31b-cloud, glm-5.4:cloud.
+function ConvertTo-CloudRef([string]$Name) {
+    if ($Name -match ':') { return "$Name-cloud" }
+    return "${Name}:cloud"
+}
+
+# Имена моделей, пригодных агенту dsh: чат, инструменты, размышления. Датированные
+# копии (deepseek-v4.1-flash:1017) убираем, если есть основная.
+function Select-CloudModelNames([object[]]$Tags) {
+    $names = @($Tags | Where-Object {
+        $_.name -match '^[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9._-]+)?$' -and
+        @($_.capabilities) -contains 'tools' -and @($_.capabilities) -contains 'completion' -and
+        @($_.capabilities) -contains 'thinking'
+    } | ForEach-Object { $_.name } | Select-Object -Unique)
+    return @($names | Where-Object { -not ($_ -match '^(.+):\d{4}$' -and $names -contains $Matches[1]) } | Sort-Object)
+}
+
+# Описание модели для конфига по ответу /api/show ($null, если ответа нет).
+function New-CloudModel([string]$Name, [object]$Show) {
+    $context = 131072
+    $values = @()
+    $default = $null
+    $vision = $false
+    if ($Show) {
+        $vision = @($Show.capabilities) -contains 'vision'
+        if ($Show.model_info) {
+            $size = $Show.model_info.PSObject.Properties | Where-Object { $_.Name -like '*.context_length' } | Select-Object -First 1
+            if ($size -and [long]$size.Value -gt 0) { $context = [int]$size.Value }
+        }
+        if ($Show.thinking) { $values = @($Show.thinking.values); $default = $Show.thinking.default }
+    }
+    # Уровни размышлений парами "как в dsh=что отправить". Уровень high нужен каждой
+    # модели: он задан провайдеру, и без него dsh отклоняет запрос. Если у модели
+    # его нет, отправляем её собственный уровень по умолчанию.
+    $levels = @()
+    if (@($values | Where-Object { $_ -is [bool] -and -not $_ }).Count -gt 0) { $levels += 'off=none' }
+    foreach ($level in 'minimal', 'low', 'medium', 'high', 'xhigh', 'max') {
+        if ($values -ccontains $level) { $levels += "$level=$level" }
+        elseif ($level -eq 'high') {
+            $wire = 'high'
+            if ($default -is [string] -and $default -match '^[a-z]+$') { $wire = $default }
+            $levels += "high=$wire"
+        }
+    }
+    [pscustomobject]@{
+        id = (ConvertTo-CloudRef $Name); name = $Name; context = $context
+        # dsh сжимает чат, пока ему хватает окна за вычетом ответа и запаса 64К,
+        # поэтому на ответ отдаём восьмую часть (так же считает сама Ollama).
+        maxTokens = [int][math]::Floor($context / 8)
+        vision = $vision; levels = $levels
+    }
+}
+
+# Имя из списка по тому, что написал пользователь: glm-5.4, glm-5.4:cloud, gemma4.
+function Resolve-CloudModelName([string]$Requested, [string[]]$Names) {
+    $base = $Requested.Trim() -replace '(:|-)cloud$', ''
+    if ($Names -contains $base) { return $base }
+    $found = @($Names | Where-Object { $_ -like "${base}:*" })
+    if ($base -and $found.Count -eq 1) { return $found[0] }
+    return ''
+}
+
+# По умолчанию - недорогая модель для кода; если её сняли, первая по списку.
+function Get-DefaultCloudModelName([string[]]$Names) {
+    foreach ($name in 'deepseek-v4.1-flash', 'glm-5.3-flash', 'minimax-m3.1-flash', 'mimo-v2.6-flash') {
+        if ($Names -contains $name) { return $name }
+    }
+    return ($Names | Select-Object -First 1)
+}
+
 # ------------------------------------------------------------------- конфиг
 
+# Блок для домашнего патча dsh: локальная модель и/или облачные модели Ollama.
+# Облако - отдельный провайдер: в выборе модели сразу видно, за что берут деньги.
 function New-FreeModeConfigBlock {
-    param([string]$Tag, [string]$BaseUrl, [int]$ContextLength, [int]$MaxTokens, [bool]$CanThink, [bool]$ThinkByDefault)
-    # Без reasoningEfforts dsh не передаёт ничего, и Ollama включает размышления
-    # сама: модель минутами пишет скрытый текст перед каждым ответом.
-    $thinkRoute = ''
-    $thinkModel = ''
-    if ($CanThink) {
-        $level = 'off'
-        if ($ThinkByDefault) { $level = 'high' }
-        $thinkRoute = "`n        reasoning: `"$level`""
-        $thinkModel = "`n            reasoningEfforts:`n              `"off`": `"none`"`n              `"high`": `"high`""
-    }
-    $block = @"
-# >>> free-mode >>> записано setup.ps1 $(Get-Date -Format 'yyyy-MM-dd HH:mm'); блок обновляется автоматически
-# Бесплатный режим: локальная модель Ollama, без ключей и кредитов.
-- id: llm-pi-ai
-  config:
-    providers:
+    param(
+        [string]$Tag = '', [string]$BaseUrl, [int]$ContextLength, [int]$MaxTokens, [bool]$CanThink, [bool]$ThinkByDefault,
+        [object[]]$CloudModels = @(), [string]$CloudDefault = ''
+    )
+    $providers = ''
+    if ($Tag) {
+        # Без reasoningEfforts dsh не передаёт ничего, и Ollama включает размышления
+        # сама: модель минутами пишет скрытый текст перед каждым ответом.
+        $thinkRoute = ''
+        $thinkModel = ''
+        if ($CanThink) {
+            $level = 'off'
+            if ($ThinkByDefault) { $level = 'high' }
+            $thinkRoute = "`n        reasoning: `"$level`""
+            $thinkModel = "`n            reasoningEfforts:`n              `"off`": `"none`"`n              `"high`": `"high`""
+        }
+        $providers += @"
+
       ollama:
         displayName: "Ollama (local, free)"
         apiKeyEnv: OLLAMA_API_KEY
@@ -298,11 +374,64 @@ function New-FreeModeConfigBlock {
             contextWindow: $ContextLength
             maxTokens: $MaxTokens
             input: [text]$thinkModel
+"@
+    }
+    if ($CloudModels.Count -gt 0) {
+        # Запросы идут через местный сервер Ollama: он подписывает их ключом
+        # вошедшего аккаунта, поэтому секретов в конфиге нет.
+        $providers += @"
+
+      ollama-cloud:
+        displayName: "Ollama Cloud (paid)"
+        apiKeyEnv: OLLAMA_API_KEY
+        api: openai-completions
+        baseURL: $BaseUrl/v1
+        streamIdleTimeoutMs: 600000
+        defaultContextWindow: 131072
+        defaultMaxTokens: 16384
+        reasoning: "high"
+        compat:
+          supportsDeveloperRole: false
+        models:
+"@
+        foreach ($m in $CloudModels) {
+            $modalities = 'text'
+            if ($m.vision) { $modalities = 'text, image' }
+            $efforts = ''
+            foreach ($pair in $m.levels) {
+                $level, $wire = $pair -split '='
+                $efforts += "`n              `"$level`": `"$wire`""
+            }
+            $providers += @"
+
+          - id: "$($m.id)"
+            name: "$($m.name) (cloud, paid)"
+            contextWindow: $($m.context)
+            maxTokens: $($m.maxTokens)
+            input: [$modalities]
+            reasoningEfforts:$efforts
+"@
+        }
+    }
+    $defaultProvider = 'ollama'
+    $defaultModel = $Tag
+    $about = '# Бесплатный режим: локальная модель Ollama, без ключей и кредитов.'
+    if ($CloudDefault) {
+        $defaultProvider = 'ollama-cloud'
+        $defaultModel = $CloudDefault
+        $about = '# Облачный режим: модель в облаке Ollama, оплата по тарифу вашего аккаунта.'
+    }
+    $block = @"
+# >>> free-mode >>> записано setup.ps1 $(Get-Date -Format 'yyyy-MM-dd HH:mm'); блок обновляется автоматически
+$about
+- id: llm-pi-ai
+  config:
+    providers:$providers
 
 - id: agent-default-model
   config:
-    provider: ollama
-    model: "$Tag"
+    provider: $defaultProvider
+    model: "$defaultModel"
 # <<< free-mode <<<
 "@
     return ($block -replace "`r`n", "`n")
@@ -324,7 +453,8 @@ $script:LegacyBlockPattern = @(
     '', '- id: agent-default-model', '  config:', '    provider: ollama', '    model: "[^"\r\n]*"'
 ) -join '\r?\n'
 
-# Записывает блок в домашний патч. Возвращает created | updated | appended | manual.
+# Записывает блок в домашний патч. Возвращает created | updated | appended | same | manual.
+# same = блок уже такой же (дата в заголовке не в счёт): файл и .bak не тронуты.
 # manual = в файле есть чужая запись с тем же id: файл не тронут.
 function Set-FreeModeConfig([string]$Path, [string]$Block) {
     $utf8 = New-Object Text.UTF8Encoding($false)
@@ -344,6 +474,8 @@ function Set-FreeModeConfig([string]$Path, [string]$Block) {
     if ($rest -match '(?m)^\s*-\s+id:\s*["'']?(llm-pi-ai|agent-default-model)["'']?\s*(#.*)?$') { return 'manual' }
 
     if ($own.Success) {
+        $date = 'setup\.ps1 \d{4}-\d\d-\d\d \d\d:\d\d'
+        if (($own.Value -replace "`r`n", "`n" -replace $date) -ceq ($Block -replace $date)) { return 'same' }
         $new = $existing.Remove($own.Index, $own.Length).Insert($own.Index, $text)
         $result = 'updated'
     } else {
@@ -358,10 +490,10 @@ function Set-FreeModeConfig([string]$Path, [string]$Block) {
     return $result
 }
 
-# Тег модели, который сейчас стоит в dsh по умолчанию ('' - не найден).
-function Get-ConfiguredModel([string]$Path) {
+# Модель, которая сейчас стоит в dsh по умолчанию у этого провайдера ('' - другая).
+function Get-ConfiguredModel([string]$Path, [string]$Provider = 'ollama') {
     if (-not (Test-Path $Path)) { return '' }
-    $m = [regex]::Match([IO.File]::ReadAllText($Path), '(?m)^- id: agent-default-model\s*\r?\n\s+config:\s*\r?\n\s+provider: ollama\s*\r?\n\s+model:\s*"?([^"\s#]+)"?')
+    $m = [regex]::Match([IO.File]::ReadAllText($Path), '(?m)^- id: agent-default-model\s*\r?\n\s+config:\s*\r?\n\s+provider: ' + [regex]::Escape($Provider) + '\s*\r?\n\s+model:\s*"?([^"\s#]+)"?')
     if ($m.Success) { return $m.Groups[1].Value }
     return ''
 }

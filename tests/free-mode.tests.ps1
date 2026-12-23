@@ -94,6 +94,41 @@ Check 'он не тронут' ([IO.File]::ReadAllText($patch) -ceq $custom) 'Tr
 Check 'дописывание' (Set-FreeModeConfig $patch $block) 'appended'
 Remove-Item $dir -Recurse -Force
 
+# --- облачные модели
+function Tag([string]$Name, [string[]]$Caps = @('completion', 'tools', 'thinking')) { [pscustomobject]@{ name = $Name; capabilities = $Caps } }
+$names = @(Select-CloudModelNames @((Tag 'glm-5.4'), (Tag 'deepseek-v4.1-flash:1017'), (Tag 'deepseek-v4.1-flash'), (Tag 'deepseek-v4-pro:0813'),
+    (Tag 'gemma4:31b'), (Tag 'clef:27b' @('decision', 'vision')), (Tag "evil`"`n- id: x"), (Tag 'gpt-oss:20b'), (Tag 'gpt-oss:120b')))
+Check 'облако: только пригодные' ($names -join ' ') 'deepseek-v4.1-flash deepseek-v4-pro:0813 gemma4:31b glm-5.4 gpt-oss:120b gpt-oss:20b'
+Check 'облако: имя без тега' (ConvertTo-CloudRef 'glm-5.4') 'glm-5.4:cloud'
+Check 'облако: имя с тегом' (ConvertTo-CloudRef 'gemma4:31b') 'gemma4:31b-cloud'
+Check 'облако: модель по умолчанию' (Get-DefaultCloudModelName $names) 'deepseek-v4.1-flash'
+Check 'облако: снята с облака' (Get-DefaultCloudModelName @('beam', 'glm-5.4')) 'beam'
+foreach ($pair in @('glm-5.4', 'glm-5.4'), @('glm-5.4:cloud', 'glm-5.4'), @('gemma4', 'gemma4:31b'), @('gemma4:31b-cloud', 'gemma4:31b'), @('gpt-oss', ''), @('нет такой', '')) {
+    Check "облако: запрошено $($pair[0])" (Resolve-CloudModelName $pair[0] $names) $pair[1]
+}
+function Show([string]$Thinking, [int]$Context = 1048576) {
+    "{`"capabilities`":[`"completion`",`"tools`",`"thinking`",`"vision`"],`"model_info`":{`"general.architecture`":`"x`",`"x.context_length`":$Context},`"thinking`":$Thinking}" | ConvertFrom-Json
+}
+$deepseek = New-CloudModel 'deepseek-v4.1-flash' (Show '{"values":[false,"low","high","max"],"default":"high"}')
+Check 'облако: окно и ответ' "$($deepseek.context)/$($deepseek.maxTokens)" '1048576/131072'
+Check 'облако: уровни' ($deepseek.levels -join ' ') 'off=none low=low high=high max=max'
+Check 'облако: только вкл/выкл' ((New-CloudModel 'g' (Show '{"values":[false,true],"default":false}')).levels -join ' ') 'off=none high=high'
+Check 'облако: нет high' ((New-CloudModel 'q' (Show '{"values":[false,"low","xhigh"],"default":"xhigh"}')).levels -join ' ') 'off=none low=low high=xhigh xhigh=xhigh'
+Check 'облако: без описания' "$((New-CloudModel 'u' $null).context) $((New-CloudModel 'u' $null).levels)" '131072 high=high'
+
+[IO.Directory]::CreateDirectory($dir) | Out-Null
+$common = @{ BaseUrl = 'http://127.0.0.1:11434'; ContextLength = 32768; MaxTokens = 8192; CloudModels = @($deepseek) }
+$free = New-FreeModeConfigBlock @common -Tag 'new:4b'
+$paid = New-FreeModeConfigBlock @common -Tag 'new:4b' -CloudDefault $deepseek.id
+Check 'облако: запись' (Set-FreeModeConfig $patch $paid) 'created'
+Check 'облако: стало основным' (Get-ConfiguredModel $patch 'ollama-cloud') 'deepseek-v4.1-flash:cloud'
+Check 'облако: локальная не основная' (Get-ConfiguredModel $patch) ''
+Check 'облако: повтор не пишет файл' "$(Set-FreeModeConfig $patch ($paid -replace 'setup\.ps1 \d{4}', 'setup.ps1 1999')) $(Test-Path "$patch.bak")" 'same False'
+Check 'возврат в бесплатный режим' "$(Set-FreeModeConfig $patch $free) $(Get-ConfiguredModel $patch)" 'updated new:4b'
+Check 'облако осталось в списке' ([IO.File]::ReadAllText($patch).Contains('ollama-cloud:')) 'True'
+Check 'облако без локальной модели' ((New-FreeModeConfigBlock @common -CloudDefault $deepseek.id).Contains('(local, free)')) 'False'
+Remove-Item $dir -Recurse -Force
+
 # --- переход к лёгкой модели по замеру: функции из setup.ps1, Ollama подменена
 foreach ($name in 'Find-BestModel', 'Format-Speed') {
     $fn = $setupAst.Find({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true)
