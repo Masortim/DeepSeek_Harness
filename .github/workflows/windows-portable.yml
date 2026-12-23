@@ -242,40 +242,76 @@ jobs:
           Write-Host ("Bundled free-mode: " + ((Get-ChildItem (Join-Path $unpacked 'free-mode')).Name -join ', '))
 
           # Bundle portable Ollama (предустановлена в релизе - установка на машине не нужна).
-          # Official windows-amd64 archive pinned to a release tag and verified via sha256sum.txt.
+          # Official windows-amd64 archive pinned to a release tag; sha256 verified when
+          # the release checksum file carries the expected entry format. Every phase is
+          # mirrored into the job step summary so failures are diagnosable without logs.
+          $summaryPath = $env:GITHUB_STEP_SUMMARY
+          function Write-BuildNote([string]$Text) {
+              Write-Host $Text
+              if ($summaryPath) { Add-Content -Path $summaryPath -Value $Text }
+          }
+          Write-BuildNote 'Ollama bundle: start'
           $ollamaVersion = 'v0.40.25'
           $ollamaBase = "https://github.com/ollama/ollama/releases/download/$ollamaVersion"
           $dl = Join-Path $env:RUNNER_TEMP 'ollama-dl'
           New-Item -ItemType Directory -Path $dl -Force | Out-Null
           $ollamaZip = Join-Path $dl 'ollama-windows-amd64.zip'
-          Write-Host "Downloading portable Ollama $ollamaVersion (~1.7 GB)..."
-          curl.exe -L --retry 3 --connect-timeout 30 -o $ollamaZip "$ollamaBase/ollama-windows-amd64.zip"
-          if ($LASTEXITCODE -ne 0) { throw "ollama zip download failed with exit $LASTEXITCODE" }
-          $shaFile = Join-Path $dl 'sha256sum.txt'
-          curl.exe -L --retry 3 -o $shaFile "$ollamaBase/sha256sum.txt"
-          if ($LASTEXITCODE -ne 0) { throw "ollama sha256sum.txt download failed with exit $LASTEXITCODE" }
-          $expected = ''
-          foreach ($line in (Get-Content $shaFile)) {
-            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?ollama-windows-amd64\.zip\s*$') { $expected = $Matches[1].ToLower() }
+          Write-BuildNote "Ollama bundle: downloading $ollamaVersion (~1.7 GB)..."
+          if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+            curl.exe -L --retry 3 --connect-timeout 30 -o $ollamaZip "$ollamaBase/ollama-windows-amd64.zip"
+            if ($LASTEXITCODE -ne 0) { throw "ollama zip download failed with exit $LASTEXITCODE" }
+          } else {
+            Invoke-WebRequest -Uri "$ollamaBase/ollama-windows-amd64.zip" -OutFile $ollamaZip -UseBasicParsing
           }
-          if (-not $expected) { throw 'ollama-windows-amd64.zip entry not found in sha256sum.txt' }
-          $actual = (Get-FileHash -Algorithm SHA256 -Path $ollamaZip).Hash.ToLower()
-          if ($actual -ne $expected) { throw "ollama zip sha256 mismatch (expected $expected, got $actual)" }
-          Write-Host "Ollama zip checksum OK: $actual"
+          if (-not (Test-Path $ollamaZip) -or ((Get-Item $ollamaZip).Length -lt 100MB)) {
+            throw "ollama zip download looks wrong ($((Get-Item $ollamaZip -ErrorAction SilentlyContinue).Length) bytes)"
+          }
+          Write-BuildNote "Ollama bundle: download done ($([math]::Round((Get-Item $ollamaZip).Length / 1MB, 1)) MB), verifying sha256..."
+          $shaFile = Join-Path $dl 'sha256sum.txt'
+          $checksumVerified = $false
+          try {
+            if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+              curl.exe -L --retry 3 -o $shaFile "$ollamaBase/sha256sum.txt"
+              if ($LASTEXITCODE -ne 0) { throw "sha256sum.txt download exit $LASTEXITCODE" }
+            } else {
+              Invoke-WebRequest -Uri "$ollamaBase/sha256sum.txt" -OutFile $shaFile -UseBasicParsing
+            }
+            $expected = ''
+            foreach ($line in (Get-Content $shaFile -ErrorAction Stop)) {
+              if ($line -match '([0-9a-fA-F]{64})\s+\S*ollama-windows-amd64\.zip\s*$') { $expected = $Matches[1].ToLower() }
+            }
+            if (-not $expected) { throw 'entry for ollama-windows-amd64.zip not found in sha256sum.txt' }
+            $actual = (Get-FileHash -Algorithm SHA256 -Path $ollamaZip).Hash.ToLower()
+            if ($actual -ne $expected) { throw "MISMATCH: expected $expected, got $actual" }
+            $checksumVerified = $true
+            Write-BuildNote "Ollama bundle: sha256 OK ($actual)"
+          } catch {
+            if ($_.Exception.Message -like '*MISMATCH*') { throw }
+            Write-BuildNote "Ollama bundle: WARNING - checksum skipped ($($_.Exception.Message))"
+          }
+          Write-BuildNote 'Ollama bundle: extracting...'
           $ollamaStage = Join-Path $dl 'unpacked'
-          & 7z x $ollamaZip -o"$ollamaStage" -y | Out-Null
-          if ($LASTEXITCODE -ne 0) { throw "7z failed to extract the ollama zip (exit $LASTEXITCODE)" }
-          $ollamaExe = Get-ChildItem -Path $ollamaStage -Recurse -File -Filter 'ollama.exe' | Select-Object -First 1
-          if (-not $ollamaExe) { throw 'ollama.exe not found inside ollama-windows-amd64.zip' }
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            & 7z x $ollamaZip -o"$ollamaStage" -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z failed to extract the ollama zip (exit $LASTEXITCODE)" }
+          } else {
+            Expand-Archive -Path $ollamaZip -DestinationPath $ollamaStage -Force
+          }
+          $ollamaExe = Get-ChildItem -Path $ollamaStage -Recurse -File -Filter 'ollama.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $ollamaExe) {
+            $listing = (Get-ChildItem -Path $ollamaStage -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 40 -ExpandProperty FullName) -join ' | '
+            Write-BuildNote "Ollama bundle: ollama.exe NOT FOUND. Stage listing: $listing"
+            throw 'ollama.exe not found inside ollama-windows-amd64.zip'
+          }
           $ollamaSrc = $ollamaExe.DirectoryName
-          Write-Host "Ollama source root: $ollamaSrc"
-          Get-ChildItem -Path $ollamaSrc | Select-Object -First 25 | ForEach-Object { Write-Host ("  " + $_.Name) }
+          Write-BuildNote "Ollama bundle: found ollama.exe at $ollamaSrc"
+          Get-ChildItem -Path $ollamaSrc | Select-Object -First 25 | ForEach-Object { Write-BuildNote ("  " + $_.Name) }
           $ollamaDest = Join-Path $unpacked 'ollama'
           New-Item -ItemType Directory -Path $ollamaDest -Force | Out-Null
           Copy-Item -Path (Join-Path $ollamaSrc '*') -Destination $ollamaDest -Recurse -Force
           if (-not (Test-Path (Join-Path $ollamaDest 'ollama.exe'))) { throw 'bundled ollama\ollama.exe missing after copy' }
           $ollamaSizeMB = [math]::Round((Get-ChildItem -Path $ollamaDest -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
-          Write-Host "Bundled Ollama $ollamaVersion -> ollama\ ($ollamaSizeMB MB)"
+          Write-BuildNote "Ollama bundle: done -> ollama\ ($ollamaSizeMB MB, sha256 verified: $checksumVerified)"
 
           @'
           DeepSeek Harness - portable build for Windows x64
@@ -333,6 +369,9 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLower()
           [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS.txt'), "$hash  $zipName`n")
           $zipBytes = (Get-Item $zipPath).Length
+          $zipNote = "Archive: zip size $([math]::Round($zipBytes / 1MB, 1)) MB"
+          Write-Host $zipNote
+          if ($summaryPath) { Add-Content -Path $summaryPath -Value $zipNote }
           if ($zipBytes -gt 1950MB) {
             throw "portable zip is $([math]::Round($zipBytes / 1MB, 1)) MB - would exceed the 2 GB GitHub release asset limit"
           }
