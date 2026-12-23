@@ -109,7 +109,7 @@ function Install-Model($Exe, $Tag) {
     return $true
 }
 function Invoke-Native([scriptblock]$Block) { & $Block }
-function FakeOllama { $script:disk = @($script:disk | Where-Object { $_ -ne $args[1] }) }
+function FakeOllama([string]$Verb, [string]$Tag) { $script:disk = @($script:disk | Where-Object { $_ -ne $Tag }) }
 function Measure-ModelSpeed($Tag) {
     $s = $script:speeds[$Tag]
     if (-not $s) { return [pscustomobject]@{ Ok = $false; Error = 'не запустилась'; GpuShare = 0.0; PromptTps = 0.0; GenTps = 0.0 } }
@@ -123,6 +123,13 @@ Check 'быстрая остаётся' (Find-BestModel 'FakeOllama' (NewPc)).Ta
 $script:disk = @('qwen3:14b'); $script:speeds = @{ 'qwen3.5:4b-q4_K_M' = @(20, 3, 0); 'qwen3.5:2b-q4_K_M' = @(45, 7, 0) }
 Check 'медленная заменяется' (Find-BestModel 'FakeOllama' (NewPc)).Tag 'qwen3.5:2b-q4_K_M'
 Check 'забракованная удалена, своя цела' ($script:disk -join ',') 'qwen3:14b,qwen3.5:2b-q4_K_M'
+
+$fourCores = { New-HardwareProfile -RamGB 15.8 -Cores 4 -MemoryMTs 3200 -MemoryModules 2 }
+$script:disk = @(); $script:speeds = @{ 'qwen3.5:2b-q4_K_M' = @(200, 26, 0); 'qwen3.5:4b-q4_K_M' = @(95, 13, 0) }
+Check 'ПК быстрее оценки - модель сильнее' (Find-BestModel 'FakeOllama' (& $fourCores)).Tag 'qwen3.5:4b-q4_K_M'
+Check 'лишняя после повышения удалена' ($script:disk -join ',') 'qwen3.5:4b-q4_K_M'
+$script:disk = @(); $script:speeds = @{ 'qwen3.5:2b-q4_K_M' = @(200, 26, 0); 'qwen3.5:4b-q4_K_M' = @(20, 3, 0) }
+Check 'сильная не справилась - остаёмся' (Find-BestModel 'FakeOllama' (& $fourCores)).Tag 'qwen3.5:2b-q4_K_M'
 
 $script:disk = @(); $script:pullFails = @('qwen3.5:4b-q4_K_M'); $script:speeds = @{ 'qwen3.5:2b-q4_K_M' = @(90, 12, 0) }
 Check 'не скачалась - следующая' (Find-BestModel 'FakeOllama' (NewPc)).Tag 'qwen3.5:2b-q4_K_M'

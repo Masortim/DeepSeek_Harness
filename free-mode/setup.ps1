@@ -118,7 +118,7 @@ function Invoke-InferenceProbe([string]$Tag, [int]$Attempts, [int]$TimeoutSec) {
             } | ConvertTo-Json -Depth 6
             $resp = Invoke-RestMethod -Uri "$BaseUrl/v1/chat/completions" -Method Post `
                 -Headers @{ Authorization = 'Bearer ollama' } `
-                -ContentType 'application/json' -Body $body -TimeoutSec $TimeoutSec
+                -ContentType 'application/json; charset=utf-8' -Body $body -TimeoutSec $TimeoutSec
             $text = ''
             if ($resp -and $resp.choices -and $resp.choices.Count -gt 0) {
                 $text = [string]$resp.choices[0].message.content
@@ -219,13 +219,14 @@ function Install-Model([string]$Exe, [string]$Tag) {
     return ((Get-InstalledModels) -contains $Tag)
 }
 
-# Подбор: скачать лучшую по оценке модель, замерить, при медленной работе
-# перейти к более лёгкой. Возвращает тег и замер.
+# Подбор: скачать лучшую по оценке модель и замерить. Медленная - перейти к более
+# лёгкой, намного быстрее оценки - попробовать сильнее. Возвращает тег и замер.
 function Find-BestModel([string]$Exe, [object]$Hardware) {
     $before = @(Get-InstalledModels)
     $exclude = @()
     $tried = @()
-    $factor = 1.0
+    $promptFactor = 1.0
+    $genFactor = 1.0
     $chosen = $null
 
     $best = @(Select-ModelCandidates -Hardware $Hardware -Installed $before)[0]
@@ -237,38 +238,68 @@ function Find-BestModel([string]$Exe, [object]$Hardware) {
         Write-Wrn "Лучше подошла бы $($ideal.Tag), но для неё нужно $([math]::Ceiling($ideal.FileGB + 2)) ГБ на диске, а свободно $($Hardware.DiskFreeGB) ГБ. Можно удалить ненужные модели (ollama list, ollama rm <тег>) и запустить с -Full."
     }
 
-    while ($null -eq $chosen -and $tried.Count -lt 4) {
-        $candidates = @(Select-ModelCandidates -Hardware $Hardware -Installed (Get-InstalledModels) -Exclude $exclude -SpeedFactor $factor)
-        if ($candidates.Count -eq 0) { break }
-        $next = $candidates[0]
-        # После первого замера переходить на более медленный вариант смысла нет.
-        if ($tried.Count -gt 0 -and $next.FirstAnswerSec -ge ($tried | Measure-Object FirstAnswerSec -Minimum).Minimum) { break }
+    $stronger = $null
+    while ($tried.Count -lt 4) {
+        if ($stronger) {
+            $next = $stronger
+        } else {
+            $candidates = @(Select-ModelCandidates -Hardware $Hardware -Installed (Get-InstalledModels) -Exclude $exclude -PromptFactor $promptFactor -GenFactor $genFactor)
+            if ($candidates.Count -eq 0) { break }
+            $next = $candidates[0]
+            # После первого замера переходить на более медленный вариант смысла нет.
+            if ($tried.Count -gt 0 -and $next.FirstAnswerSec -ge ($tried | Measure-Object FirstAnswerSec -Minimum).Minimum) { break }
+        }
         $exclude += $next.Tag
         Write-Ok "Подходит: $($next.Tag) ($($next.FileGB) ГБ). Оценка: $(Format-Speed $next.PromptTps $next.GenTps)"
-        if (-not (Install-Model $Exe $next.Tag)) {
-            Write-Wrn "Не удалось скачать $($next.Tag) - пробую следующий вариант."
-            continue
+        $speed = $null
+        $alreadyHere = (Get-InstalledModels) -contains $next.Tag
+        if (Install-Model $Exe $next.Tag) {
+            if (-not $alreadyHere -and $null -ne $Hardware.DiskFreeGB) { $Hardware.DiskFreeGB -= $next.FileGB }
+            Write-Host '    Замеряю реальную скорость (до нескольких минут)...'
+            $speed = Measure-ModelSpeed $next.Tag
+            if (-not $speed.Ok) { Write-Wrn "Модель $($next.Tag) не запустилась: $($speed.Error)" }
+        } else {
+            Write-Wrn "Не удалось скачать $($next.Tag)."
         }
-        Write-Host '    Замеряю реальную скорость (до нескольких минут)...'
-        $speed = Measure-ModelSpeed $next.Tag
-        if (-not $speed.Ok) {
-            Write-Wrn "Модель $($next.Tag) не запустилась: $($speed.Error)"
+        if ($null -eq $speed -or -not $speed.Ok) {
+            if ($chosen) { break }
             continue
         }
         Write-Ok "Замер: $(Format-Speed $speed.PromptTps $speed.GenTps); на видеокарте $([math]::Round($speed.GpuShare * 100))%"
-        $entry = Get-ModelCatalog | Where-Object { $_.Tag -eq $next.Tag }
         if ($Hardware.VramGB -ge 3.5 -and $speed.GpuShare -lt 0.01) {
             Write-Wrn 'Ollama не использует видеокарту (обычно нужен свежий драйвер) - подбираю модель для процессора.'
             $Hardware.VramGB = 0.0
-            $next = Get-ModelEstimate -Entry $entry -Hardware $Hardware -SpeedFactor $factor
+            $entry = Get-ModelCatalog | Where-Object { $_.Tag -eq $next.Tag }
+            $next = Get-ModelEstimate -Entry $entry -Hardware $Hardware
         }
-        $wait = Get-FirstAnswerSec $speed.PromptTps $speed.GenTps
-        $result = [pscustomobject]@{ Tag = $next.Tag; PromptTps = $speed.PromptTps; GenTps = $speed.GenTps; FirstAnswerSec = $wait }
+        $result = [pscustomobject]@{
+            Tag = $next.Tag; PromptTps = $speed.PromptTps; GenTps = $speed.GenTps
+            FirstAnswerSec = (Get-FirstAnswerSec $speed.PromptTps $speed.GenTps)
+        }
         $tried += $result
-        if (Test-SpeedAcceptable $speed.PromptTps $speed.GenTps) { $chosen = $result; break }
-        Write-Wrn "$($next.Tag) для этого компьютера медленная - ищу модель полегче."
-        # Поправляем остальные оценки на то, насколько ошиблись с этой.
-        $factor = [math]::Max(0.05, [math]::Min(1.0, $factor * $next.FirstAnswerSec / $wait))
+        # Насколько оценка ошиблась с этой моделью - настолько поправляем остальные.
+        $promptFactor = [math]::Max(0.05, [math]::Min(3.0, $promptFactor * $speed.PromptTps / $next.PromptTps))
+        $genFactor = [math]::Max(0.05, [math]::Min(3.0, $genFactor * $speed.GenTps / $next.GenTps))
+
+        if (-not (Test-SpeedAcceptable $speed.PromptTps $speed.GenTps)) {
+            if ($chosen) {
+                Write-Wrn "$($next.Tag) всё же медленная - остаюсь на $($chosen.Tag)."
+                break
+            }
+            Write-Wrn "$($next.Tag) для этого компьютера медленная - ищу модель полегче."
+            $promptFactor = [math]::Min(1.0, $promptFactor)
+            $genFactor = [math]::Min(1.0, $genFactor)
+            continue
+        }
+        $firstTry = ($tried.Count -eq 1)
+        $chosen = $result
+        # Процессор оказался быстрее оценки - один раз пробуем модель сильнее.
+        # Замер на видеокарте о скорости процессора не говорит, там не повышаем.
+        if (-not $firstTry -or $next.GpuShare -gt 0) { break }
+        $stronger = Select-ModelCandidates -Hardware $Hardware -Installed (Get-InstalledModels) -Exclude $exclude -PromptFactor $promptFactor -GenFactor $genFactor |
+            Where-Object { $_.Rank -gt $next.Rank -and $_.GpuShare -eq 0 -and (Test-SpeedOnTarget $_) } | Select-Object -First 1
+        if (-not $stronger) { break }
+        Write-Ok "Компьютер быстрее, чем ожидалось: пробую более сильную $($stronger.Tag)."
     }
     if ($null -eq $chosen) { $chosen = $tried | Sort-Object FirstAnswerSec | Select-Object -First 1 }
     if ($null -eq $chosen) { throw 'Ни одна модель не скачалась и не запустилась. Проверьте интернет и свободное место на диске и повторите.' }

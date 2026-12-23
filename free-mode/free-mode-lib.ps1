@@ -184,7 +184,7 @@ function Get-UsableRamGB([double]$RamGB) {
 }
 
 function Get-ModelEstimate {
-    param([object]$Entry, [object]$Hardware, [double]$SpeedFactor = 1.0)
+    param([object]$Entry, [object]$Hardware, [double]$PromptFactor = 1.0, [double]$GenFactor = 1.0)
 
     $usableVram = [math]::Max(0.0, $Hardware.VramGB - 0.8)   # рабочий стол и буферы драйвера
     # На карте меньше 4 ГБ выигрыша почти нет - считаем всё на процессоре.
@@ -214,8 +214,8 @@ function Get-ModelEstimate {
     $gpuGen = $gpuGBs * 0.6 / $Entry.ActiveGB
     $gpuPrompt = $gpuGBs * 30 / $Entry.ActiveB
 
-    $gen = $SpeedFactor / ($gpuShare / $gpuGen + (1 - $gpuShare) / $cpuGen)
-    $prompt = $SpeedFactor / ($gpuShare / $gpuPrompt + (1 - $gpuShare) / $cpuPrompt)
+    $gen = $GenFactor / ($gpuShare / $gpuGen + (1 - $gpuShare) / $cpuGen)
+    $prompt = $PromptFactor / ($gpuShare / $gpuPrompt + (1 - $gpuShare) / $cpuPrompt)
     [pscustomobject]@{
         Tag = $Entry.Tag; Rank = $Entry.Rank; FileGB = $Entry.FileGB; NeedGB = $Entry.NeedGB
         Fits = $fits; GpuShare = $gpuShare; GenTps = $gen; PromptTps = $prompt
@@ -233,7 +233,7 @@ function Get-FirstAnswerSec([double]$PromptTps, [double]$GenTps) {
 function Select-ModelCandidates {
     param(
         [object]$Hardware, [string[]]$Installed = @(), [string[]]$Exclude = @(),
-        [double]$SpeedFactor = 1.0, [object[]]$Catalog = (Get-ModelCatalog)
+        [double]$PromptFactor = 1.0, [double]$GenFactor = 1.0, [object[]]$Catalog = (Get-ModelCatalog)
     )
     $all = @()
     foreach ($entry in $Catalog) {
@@ -242,16 +242,20 @@ function Select-ModelCandidates {
         $diskOk = ($Installed -contains $entry.Tag) -or ($null -eq $Hardware.DiskFreeGB) -or
             ($Hardware.DiskFreeGB -ge $entry.FileGB + 2)
         if (-not $diskOk) { continue }
-        $all += Get-ModelEstimate -Entry $entry -Hardware $Hardware -SpeedFactor $SpeedFactor
+        $all += Get-ModelEstimate -Entry $entry -Hardware $Hardware -PromptFactor $PromptFactor -GenFactor $GenFactor
     }
     $fitting = @($all | Where-Object { $_.Fits })
     if ($fitting.Count -eq 0) {
         # Памяти не хватает ни на что: самая маленькая модель - лучшее из возможного.
         return @($all | Sort-Object NeedGB | Select-Object -First 1)
     }
-    $good = @($fitting | Where-Object { $_.FirstAnswerSec -le $script:TargetFirstAnswerSec -and $_.GenTps -ge $script:TargetGenTps })
+    $good = @($fitting | Where-Object { Test-SpeedOnTarget $_ })
     $slow = @($fitting | Where-Object { $good.Tag -notcontains $_.Tag })
     return @($good | Sort-Object Rank -Descending) + @($slow | Sort-Object FirstAnswerSec)
+}
+
+function Test-SpeedOnTarget([object]$Estimate) {
+    return ($Estimate.FirstAnswerSec -le $script:TargetFirstAnswerSec -and $Estimate.GenTps -ge $script:TargetGenTps)
 }
 
 function Test-SpeedAcceptable([double]$PromptTps, [double]$GenTps) {
