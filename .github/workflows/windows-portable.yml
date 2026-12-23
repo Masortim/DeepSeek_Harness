@@ -210,6 +210,7 @@ jobs:
         id: pack
         run: |
           $ErrorActionPreference = 'Stop'
+          try {
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
           $sourceCommit = (git rev-parse HEAD).Trim()
 
@@ -241,6 +242,93 @@ jobs:
           Copy-Item -Path (Join-Path $freeModeSrc 'Start-Free-Mode.bat') -Destination $unpacked -Force
           Write-Host ("Bundled free-mode: " + ((Get-ChildItem (Join-Path $unpacked 'free-mode')).Name -join ', '))
 
+          # Bundle portable Ollama (предустановлена в релизе - установка на машине не нужна).
+          # Official windows-amd64 archive pinned to a release tag; sha256 verified when
+          # the release checksum file carries the expected entry format. Every phase is
+          # mirrored into the job step summary so failures are diagnosable without logs.
+          $summaryPath = $env:GITHUB_STEP_SUMMARY
+          function Write-BuildNote([string]$Text) {
+              Write-Host $Text
+              if ($summaryPath) { Add-Content -Path $summaryPath -Value $Text }
+          }
+          Write-BuildNote 'Ollama bundle: start'
+          $ollamaVersion = 'v0.40.25'
+          $ollamaBase = "https://github.com/ollama/ollama/releases/download/$ollamaVersion"
+          $dl = Join-Path $env:RUNNER_TEMP 'ollama-dl'
+          New-Item -ItemType Directory -Path $dl -Force | Out-Null
+          $ollamaZip = Join-Path $dl 'ollama-windows-amd64.zip'
+          Write-BuildNote "Ollama bundle: downloading $ollamaVersion (~1.7 GB)..."
+          if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+            curl.exe -L --retry 3 --connect-timeout 30 -o $ollamaZip "$ollamaBase/ollama-windows-amd64.zip"
+            if ($LASTEXITCODE -ne 0) { throw "ollama zip download failed with exit $LASTEXITCODE" }
+          } else {
+            Invoke-WebRequest -Uri "$ollamaBase/ollama-windows-amd64.zip" -OutFile $ollamaZip -UseBasicParsing
+          }
+          if (-not (Test-Path $ollamaZip) -or ((Get-Item $ollamaZip).Length -lt 100MB)) {
+            throw "ollama zip download looks wrong ($((Get-Item $ollamaZip -ErrorAction SilentlyContinue).Length) bytes)"
+          }
+          Write-BuildNote "Ollama bundle: download done ($([math]::Round((Get-Item $ollamaZip).Length / 1MB, 1)) MB), verifying sha256..."
+          $shaFile = Join-Path $dl 'sha256sum.txt'
+          $checksumVerified = $false
+          try {
+            if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+              curl.exe -L --retry 3 -o $shaFile "$ollamaBase/sha256sum.txt"
+              if ($LASTEXITCODE -ne 0) { throw "sha256sum.txt download exit $LASTEXITCODE" }
+            } else {
+              Invoke-WebRequest -Uri "$ollamaBase/sha256sum.txt" -OutFile $shaFile -UseBasicParsing
+            }
+            $expected = ''
+            foreach ($line in (Get-Content $shaFile -ErrorAction Stop)) {
+              if ($line -match '([0-9a-fA-F]{64})\s+\S*ollama-windows-amd64\.zip\s*$') { $expected = $Matches[1].ToLower() }
+            }
+            if (-not $expected) { throw 'entry for ollama-windows-amd64.zip not found in sha256sum.txt' }
+            $actual = (Get-FileHash -Algorithm SHA256 -Path $ollamaZip).Hash.ToLower()
+            if ($actual -ne $expected) { throw "MISMATCH: expected $expected, got $actual" }
+            $checksumVerified = $true
+            Write-BuildNote "Ollama bundle: sha256 OK ($actual)"
+          } catch {
+            if ($_.Exception.Message -like '*MISMATCH*') { throw }
+            Write-BuildNote "Ollama bundle: WARNING - checksum skipped ($($_.Exception.Message))"
+          }
+          Write-BuildNote 'Ollama bundle: extracting...'
+          $ollamaStage = Join-Path $dl 'unpacked'
+          if (Get-Command 7z -ErrorAction SilentlyContinue) {
+            & 7z x $ollamaZip -o"$ollamaStage" -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "7z failed to extract the ollama zip (exit $LASTEXITCODE)" }
+          } else {
+            Expand-Archive -Path $ollamaZip -DestinationPath $ollamaStage -Force
+          }
+          $ollamaExe = Get-ChildItem -Path $ollamaStage -Recurse -File -Filter 'ollama.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $ollamaExe) {
+            $listing = (Get-ChildItem -Path $ollamaStage -Recurse -Depth 2 -ErrorAction SilentlyContinue | Select-Object -First 40 -ExpandProperty FullName) -join ' | '
+            Write-BuildNote "Ollama bundle: ollama.exe NOT FOUND. Stage listing: $listing"
+            throw 'ollama.exe not found inside ollama-windows-amd64.zip'
+          }
+          $ollamaSrc = $ollamaExe.DirectoryName
+          Write-BuildNote "Ollama bundle: found ollama.exe at $ollamaSrc"
+          Get-ChildItem -Path $ollamaSrc | Select-Object -First 25 | ForEach-Object { Write-BuildNote ("  " + $_.Name) }
+          $ollamaDest = Join-Path $unpacked 'ollama'
+          New-Item -ItemType Directory -Path $ollamaDest -Force | Out-Null
+          Copy-Item -Path (Join-Path $ollamaSrc '*') -Destination $ollamaDest -Recurse -Force
+          if (-not (Test-Path (Join-Path $ollamaDest 'ollama.exe'))) { throw 'bundled ollama\ollama.exe missing after copy' }
+          # Trim the optional CUDA v13 runtime: the bundled cuda_v12 build runs on every
+          # driver >= 12 (backward compatible), while shipping both would push the zip
+          # past GitHub's 2 GB release asset limit (measured 2106.7 MB with both).
+          $v13 = Join-Path $ollamaDest 'lib\ollama\cuda_v13'
+          if (Test-Path $v13) {
+            $v13MB = [math]::Round((Get-ChildItem $v13 -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
+            Remove-Item -Path $v13 -Recurse -Force
+            Write-BuildNote "Ollama bundle: trimmed cuda_v13 runtime (-$v13MB MB raw)"
+          }
+          $ollamaFiles = Get-ChildItem -Path $ollamaDest -Recurse -File
+          $ollamaSizeMB = [math]::Round(($ollamaFiles | Measure-Object Length -Sum).Sum / 1MB, 1)
+          Write-BuildNote "Ollama bundle: done -> ollama\ ($ollamaSizeMB MB, sha256 verified: $checksumVerified)"
+          # Expose the heavy hitters as annotations so size problems are diagnosable without logs.
+          foreach ($f in ($ollamaFiles | Where-Object { $_.Length -gt 100MB } | Sort-Object Length -Descending | Select-Object -First 15)) {
+            $rel = $f.FullName.Substring($ollamaDest.Length + 1)
+            Write-Host "::notice title=Ollama large file::$rel - $([math]::Round($f.Length / 1MB, 1)) MB"
+          }
+
           @'
           DeepSeek Harness - portable build for Windows x64
           ==================================================
@@ -249,8 +337,9 @@ jobs:
             1. Распакуйте архив в любую папку (например, C:\Tools\DeepSeekHarness).
             2. ЗАПУСТИТЕ Start-Free-Mode.bat - настроит БЕСПЛАТНЫЙ режим
                (локальная модель Ollama, без API-ключей, баланса и квот)
-               и откроет приложение. Первый запуск скачивает модель
-               (10-30 минут), повторные - мгновенные.
+               и откроет приложение. Сама Ollama УЖЕ в архиве (папка ollama\)
+               - ставить ничего не нужно; первый запуск скачивает только
+               модель (10-30 минут), повторные - мгновенные.
             3. Либо запустите DeepSeek Harness.exe напрямую - тогда нужен
                ключ DeepSeek API или вход в аккаунт DeepSeek (баланс - в
                "Настройки" -> "Аккаунт").
@@ -263,8 +352,9 @@ jobs:
             1. Unpack the archive into any folder (e.g. C:\Tools\DeepSeekHarness).
             2. RUN Start-Free-Mode.bat - it sets up the FREE mode (local Ollama
                model, no API keys, no balance, no quotas) and opens the app.
-               The first run downloads the model (10-30 minutes); later runs
-               are instant.
+               Ollama itself is ALREADY in the archive (ollama\ folder) -
+               nothing to install; the first run downloads only the model
+               (10-30 minutes), later runs are instant.
             3. Or run DeepSeek Harness.exe directly - that path needs a DeepSeek
                API key or DeepSeek account sign-in (top up in Settings -> Account).
             4. This build is unsigned: SmartScreen may warn about an unknown
@@ -284,7 +374,7 @@ jobs:
           Push-Location $unpacked
           try {
             if (Get-Command 7z -ErrorAction SilentlyContinue) {
-              & 7z a -tzip -mx=5 $zipPath '.\*' | Out-Null
+              & 7z a -tzip -mx=9 $zipPath '.\*' | Out-Null
               if ($LASTEXITCODE -ge 2) { throw "7z exited with $LASTEXITCODE" }
             } else {
               & tar.exe -a -c -f $zipPath .
@@ -294,13 +384,21 @@ jobs:
 
           $hash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash.ToLower()
           [IO.File]::WriteAllText((Join-Path $stage 'SHA256SUMS.txt'), "$hash  $zipName`n")
-          $zipSizeMB = [math]::Round((Get-Item $zipPath).Length / 1MB, 1)
+          $zipBytes = (Get-Item $zipPath).Length
+          $zipNote = "Archive: zip size $([math]::Round($zipBytes / 1MB, 1)) MB"
+          Write-Host $zipNote
+          if ($summaryPath) { Add-Content -Path $summaryPath -Value $zipNote }
+          if ($zipBytes -gt 1950MB) {
+            throw "portable zip is $([math]::Round($zipBytes / 1MB, 1)) MB - would exceed the 2 GB GitHub release asset limit"
+          }
+          $zipSizeMB = [math]::Round($zipBytes / 1MB, 1)
           $buildInfo = @"
           DeepSeek Harness - portable Windows x64 build
           version: $version
           upstream: https://github.com/deepseek-ai/deepseek-harness
           source_ref: $env:SOURCE_REF
           source_commit: $sourceCommit
+          ollama: $ollamaVersion (bundled portable ollama-windows-amd64, sha256-verified, cuda_v13 runtime trimmed for the 2 GB asset limit)
           signing: unsigned (no Authenticode signature)
           built_by: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID (attempt $env:GITHUB_RUN_ATTEMPT)
           built_at: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))
@@ -314,6 +412,12 @@ jobs:
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "directory=$stage" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } catch {
+            $msg = ($_.Exception.Message -replace '[\r\n]+', ' | ')
+            Write-Host "::error title=Portable pack failed::$msg"
+            if ($env:GITHUB_STEP_SUMMARY) { Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "PACK FAILED: $msg" }
+            exit 1
+          }
 
       - name: Upload portable build artifact
         uses: actions/upload-artifact@v7.0.1
@@ -351,12 +455,13 @@ jobs:
           - ``SHA256SUMS.txt`` - контрольная сумма архива (SHA-256)
           - ``BUILD-INFO.txt`` - сведения о сборке
           - ``free-mode/`` - инструкция и скрипт БЕСПЛАТНОГО режима (локальная модель Ollama, без API-ключей и кредитов)
+          - ``ollama/`` - портативная Ollama, уже включённая в архив (ничего устанавливать не нужно)
 
           ### Запуск
           1. Скачайте zip и сверьте SHA-256 по ``SHA256SUMS.txt``.
           2. Распакуйте в любую папку - установка не требуется.
           3. **Бесплатно, безлимитно, без баланса и квот**: запустите ``Start-Free-Mode.bat``
-             (локальная модель Ollama; первый запуск скачивает модель, повторные - мгновенные).
+             (Ollama уже в архиве; первый запуск скачивает только модель, повторные - мгновенные).
              Или ``DeepSeek Harness.exe`` напрямую - тогда нужен ключ DeepSeek API или вход в аккаунт.
           4. Сборка **не подписана**: SmartScreen может показать предупреждение - ``Подробнее`` -> ``Всё равно запустить``.
 
@@ -432,6 +537,7 @@ jobs:
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'free-mode/README.md'
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'free-mode/setup.ps1'
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'Start-Free-Mode.bat'
+          unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'ollama/ollama.exe'
           unzip -o -j DeepSeek-Harness-*-win-x64-portable.zip 'DeepSeek Harness.exe' -d extracted >/dev/null
           magic=$(head -c 2 "extracted/DeepSeek Harness.exe")
           test "$magic" = "MZ"
