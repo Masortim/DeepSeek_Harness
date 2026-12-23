@@ -65,6 +65,11 @@ function Test-OllamaPort {
 }
 
 function Get-OllamaExe {
+    # 1) Портативная Ollama из состава сборки: <папка распаковки>\ollama\ollama.exe
+    #    (рядом с free-mode\) — приоритет: ничего устанавливать не нужно.
+    $portable = Join-Path (Split-Path $PSScriptRoot -Parent) 'ollama\ollama.exe'
+    if (Test-Path $portable) { return $portable }
+    # 2) Установленная в системе (PATH либо стандартные пути).
     $cmd = Get-Command ollama -ErrorAction SilentlyContinue
     if ($cmd) { return $cmd.Source }
     # Стандартные места установки: per-user и machine-wide.
