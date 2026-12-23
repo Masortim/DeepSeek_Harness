@@ -1,13 +1,21 @@
 ﻿# Тесты подбора модели и записи конфига. Железо и Ollama подменены.
 #   powershell -ExecutionPolicy Bypass -File tests\free-mode.tests.ps1
 $ErrorActionPreference = 'Stop'
+trap {
+    if ($env:GITHUB_ACTIONS) { Write-Host "::error title=Исключение в тестах::$($_.Exception.Message) (строка $($_.InvocationInfo.ScriptLineNumber))" }
+    break
+}
 $root = Split-Path $PSScriptRoot -Parent
 . (Join-Path $root 'free-mode\free-mode-lib.ps1')
 
 $script:failed = 0
 function Check([string]$Name, $Actual, $Expected) {
     if ("$Actual" -ceq "$Expected") { Write-Host "ok   $Name = $Actual" }
-    else { $script:failed++; Write-Host "FAIL $Name`n     получено:  $Actual`n     ожидалось: $Expected" }
+    else {
+        $script:failed++
+        Write-Host "FAIL $Name`n     получено:  $Actual`n     ожидалось: $Expected"
+        if ($env:GITHUB_ACTIONS) { Write-Host "::error::${Name} - получено: $Actual; ожидалось: $Expected" }
+    }
 }
 function Gpu([string]$Name, [double]$Gb, [string]$Vendor = 'NVIDIA', [bool]$Usable = $true) {
     [pscustomobject]@{ Name = $Name; Vendor = $Vendor; VramGB = $Gb; Usable = $Usable; Note = '' }

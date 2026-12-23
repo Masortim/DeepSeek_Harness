@@ -48,6 +48,7 @@ jobs:
           mkdir "%DSH_HOME%"
           copy tests\fixtures\legacy.cordis.patch.yml "%DSH_HOME%\cordis.patch.yml"
           powershell -NoProfile -ExecutionPolicy Bypass -File free-mode\setup.ps1 || exit /b 1
+          copy free-mode\last-run.log first-run.log
           type "%DSH_HOME%\cordis.patch.yml"
           type "%DSH_HOME%\free-mode.json"
       - name: Конфиг переключён на подобранную модель
@@ -79,7 +80,18 @@ jobs:
           $out = & "$env:RUNNER_TEMP\dsh\node_modules\.bin\dsh.cmd" headless "Reply with one word: hello" | Out-String
           $code = $LASTEXITCODE
           Write-Host "Ответ за $([math]::Round($sw.Elapsed.TotalSeconds)) с, код ${code}: $out"
+          Write-Host "::notice title=dsh::$([math]::Round($sw.Elapsed.TotalSeconds)) с, код ${code}: $($out.Trim() -replace "`r?`n", '%0A')"
           if ($code -ne 0 -or -not $out.Trim()) { throw 'dsh не ответил' }
+      - name: Ход последнего запуска - в аннотации
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($log in 'first-run.log', 'free-mode\last-run.log') {
+            if (-not (Test-Path $log)) { continue }
+            $lines = Get-Content $log | Where-Object { $_ -match '^==>|OK:|ВНИМАНИЕ|ОШИБКА|ток/с' }
+            $text = ($lines | Select-Object -Last 60) -join "`n"
+            Write-Host "::notice title=$log::$($text -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A')"
+          }
       - name: Лог setup.ps1
         if: always()
         uses: actions/upload-artifact@v4
