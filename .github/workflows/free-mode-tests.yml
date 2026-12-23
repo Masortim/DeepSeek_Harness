@@ -109,10 +109,11 @@ jobs:
           Start-Process node -ArgumentList 'tests\fake-cloud.mjs', $sent, 'glm-5.4' -WindowStyle Hidden
           Start-Sleep 8
           function Setup { powershell -NoProfile -ExecutionPolicy Bypass -File free-mode\setup.ps1 @args | Out-Host; $script:code = $LASTEXITCODE }
+          function Bat([string]$Arg) { cmd /c "free-mode\Start-Cloud-Mode.bat $Arg < nul" | Out-Host; $script:code = $LASTEXITCODE }
           function Patch { Get-Content "$env:DSH_HOME\cordis.patch.yml" -Raw }
           function Ask { Push-Location "$env:RUNNER_TEMP\work"; $script:out = (& $dsh headless 'Say hello' | Out-String).Trim(); $script:code = $LASTEXITCODE; Pop-Location }
 
-          Setup -Cloud
+          Bat
           Copy-Item free-mode\last-run.log cloud-run.log
           if ($code -ne 0) { throw 'облачный режим не настроился' }
           if ((Patch) -notmatch 'provider: ollama-cloud') { throw 'облачная модель не стала основной' }
@@ -132,7 +133,7 @@ jobs:
           Write-Host "::notice title=все облачные модели::$((Get-Content $sent | Select-Object -Last 100) -join '%0A')"
           $patch | Set-Content "$env:DSH_HOME\cordis.patch.yml" -NoNewline
 
-          Setup -CloudModel glm-5.4
+          Bat glm-5.4
           if ($code -ne 1 -or (Get-Content free-mode\last-run.log -Raw) -notmatch 'insufficient credits') { throw 'нехватка кредитов не замечена' }
           if ((Patch) -match 'model: "glm-5.4') { throw 'конфиг переключён на недоступную модель' }
 
