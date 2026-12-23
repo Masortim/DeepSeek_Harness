@@ -311,6 +311,15 @@ jobs:
           New-Item -ItemType Directory -Path $ollamaDest -Force | Out-Null
           Copy-Item -Path (Join-Path $ollamaSrc '*') -Destination $ollamaDest -Recurse -Force
           if (-not (Test-Path (Join-Path $ollamaDest 'ollama.exe'))) { throw 'bundled ollama\ollama.exe missing after copy' }
+          # Trim the optional CUDA v13 runtime: the bundled cuda_v12 build runs on every
+          # driver >= 12 (backward compatible), while shipping both would push the zip
+          # past GitHub's 2 GB release asset limit (measured 2106.7 MB with both).
+          $v13 = Join-Path $ollamaDest 'lib\ollama\cuda_v13'
+          if (Test-Path $v13) {
+            $v13MB = [math]::Round((Get-ChildItem $v13 -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
+            Remove-Item -Path $v13 -Recurse -Force
+            Write-BuildNote "Ollama bundle: trimmed cuda_v13 runtime (-$v13MB MB raw)"
+          }
           $ollamaFiles = Get-ChildItem -Path $ollamaDest -Recurse -File
           $ollamaSizeMB = [math]::Round(($ollamaFiles | Measure-Object Length -Sum).Sum / 1MB, 1)
           Write-BuildNote "Ollama bundle: done -> ollama\ ($ollamaSizeMB MB, sha256 verified: $checksumVerified)"
@@ -389,7 +398,7 @@ jobs:
           upstream: https://github.com/deepseek-ai/deepseek-harness
           source_ref: $env:SOURCE_REF
           source_commit: $sourceCommit
-          ollama: $ollamaVersion (bundled portable ollama-windows-amd64, sha256-verified)
+          ollama: $ollamaVersion (bundled portable ollama-windows-amd64, sha256-verified, cuda_v13 runtime trimmed for the 2 GB asset limit)
           signing: unsigned (no Authenticode signature)
           built_by: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID (attempt $env:GITHUB_RUN_ATTEMPT)
           built_at: $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))
