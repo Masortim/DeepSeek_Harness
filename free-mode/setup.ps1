@@ -9,12 +9,16 @@
   «Нет доступного баланса / Квота запросов исчерпана» (облачный DeepSeek
   Account) не возникает: её даёт только облачная модель.
 
+  Модель подбирается под конкретный компьютер: скрипт смотрит RAM,
+  видеокарту, процессор и диск, скачивает подходящую модель и замеряет её
+  настоящую скорость. Если модель оказалась медленной, берёт более лёгкую.
+  Логика подбора и каталог моделей - в free-mode-lib.ps1.
+
   Режимы:
-    * Быстрый (по умолчанию): если всё уже настроено (сервер отвечает,
-      есть модели, конфиг и ключ на месте, окно контекста совпало) —
-      ничего не перезаписывает и не перезапускает, только проверка.
-    * Полный (-Full): установка Ollama, скачивание модели, запись
-      конфига, перезапуск Ollama для применения контекста.
+    * Быстрый (по умолчанию): модель уже подобрана для этого железа, конфиг
+      и ключ на месте - ничего не меняет, только проверка.
+    * Полный (-Full или автоматически: первый запуск, сменилось железо,
+      обновился каталог моделей): подбор, скачивание, замер, запись конфига.
 
   Запуск (из папки portable, рядом с DeepSeek Harness.exe):
       Start-Free-Mode.bat
@@ -22,7 +26,9 @@
       powershell -ExecutionPolicy Bypass -File .\free-mode\setup.ps1 -Launch
 
   Параметры:
-      -Model <тег>         точный тег модели (по умолчанию — подбор по RAM)
+      -Model <тег>         точный тег модели вместо автоподбора; выбор
+                           запоминается, вернуть автоподбор: -Full
+      -DryRun              показать ресурсы ПК и выбор модели, ничего не меняя
       -ContextLength <N>   окно контекста (по умолчанию 32768)
       -MaxTokens <N>       максимум вывода (по умолчанию 8192)
       -DshHome <путь>      каталог dsh (по умолчанию %USERPROFILE%\.dsh
@@ -42,6 +48,7 @@ param(
     [int]$MaxTokens = 8192,
     [string]$DshHome = '',
     [switch]$Full,
+    [switch]$DryRun,
     [switch]$Launch,
     [switch]$NoOllamaInstall,
     [switch]$NoOllamaRestart,
@@ -50,6 +57,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $BaseUrl = 'http://127.0.0.1:11434'
+. (Join-Path $PSScriptRoot 'free-mode-lib.ps1')
 
 function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan }
 function Write-Ok([string]$Text)   { Write-Host "    OK: $Text" -ForegroundColor Green }
@@ -103,8 +111,10 @@ function Invoke-InferenceProbe([string]$Tag, [int]$Attempts, [int]$TimeoutSec) {
             $body = @{
                 model      = $Tag
                 messages   = @(@{ role = 'user'; content = 'Ответь одним словом: ок' })
-                max_tokens = 16
+                max_tokens = 32
                 stream     = $false
+                # Иначе весь лимит уйдёт на размышления и ответ будет пустым.
+                reasoning_effort = 'none'
             } | ConvertTo-Json -Depth 6
             $resp = Invoke-RestMethod -Uri "$BaseUrl/v1/chat/completions" -Method Post `
                 -Headers @{ Authorization = 'Bearer ollama' } `
@@ -130,24 +140,152 @@ function Invoke-InferenceProbe([string]$Tag, [int]$Attempts, [int]$TimeoutSec) {
     return @{ Ok = $probeOk; Err = $probeErr }
 }
 
-# Точный id модели из `ollama list` (например, qwen3 -> qwen3:latest).
-function Resolve-ModelTag([string]$Exe, [string]$Preferred) {
-    $listOut = Invoke-Native { & $Exe list 2>$null } | Out-String
-    $first = $null
-    foreach ($line in ($listOut -split "`n")) {
-        $name = ($line -split '\s+')[0]
-        if (-not $name -or $name -eq 'NAME') { continue }
-        if (-not $first) { $first = $name }
-        if ($Preferred -and $name -eq $Preferred) { return $name }
-    }
-    if ($Preferred) {
-        foreach ($line in ($listOut -split "`n")) {
-            $name = ($line -split '\s+')[0]
-            if ($name -and $name -ne 'NAME' -and $name -like "$Preferred*") { return $name }
+# Точные теги скачанных моделей (сервер должен отвечать).
+function Get-InstalledModels {
+    try { return @((Invoke-RestMethod -Uri "$BaseUrl/api/tags" -TimeoutSec 15).models | ForEach-Object { $_.name }) }
+    catch { return @() }
+}
+
+function Test-ModelCanThink([string]$Tag) {
+    try {
+        $body = @{ model = $Tag } | ConvertTo-Json
+        $info = Invoke-RestMethod -Uri "$BaseUrl/api/show" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 30
+        return (@($info.capabilities) -contains 'thinking')
+    } catch { return $false }
+}
+
+# Реальная скорость модели на этом ПК: чтение промпта и генерация, токенов/с.
+function Measure-ModelSpeed([string]$Tag) {
+    # Случайное начало: иначе сервер возьмёт промпт из кэша и замер соврёт.
+    $lines = @("Session $([guid]::NewGuid())")
+    for ($i = 1; $i -le 40; $i++) { $lines += "Record ${i}: the build finished with status $($i * 37 % 11), next check is planned in $($i * 13) minutes." }
+    $lines += 'Write a detailed story about these records.'
+    $body = @{
+        model = $Tag; prompt = ($lines -join "`n"); stream = $false; think = $false
+        options = @{ num_predict = 64 }
+    } | ConvertTo-Json -Depth 5
+    try {
+        $r = Invoke-RestMethod -Uri "$BaseUrl/api/generate" -Method Post -ContentType 'application/json' -Body $body -TimeoutSec 900
+        $read = [double]$r.prompt_eval_count - [double]$r.prompt_eval_cached_count
+        $loaded = @((Invoke-RestMethod -Uri "$BaseUrl/api/ps" -TimeoutSec 15).models | Where-Object { $_.name -eq $Tag })
+        $gpuShare = 0.0
+        if ($loaded.Count -gt 0 -and $loaded[0].size -gt 0) { $gpuShare = [double]$loaded[0].size_vram / [double]$loaded[0].size }
+        return [pscustomobject]@{
+            Ok = $true; Error = ''; GpuShare = $gpuShare
+            PromptTps = $read / ([double]$r.prompt_eval_duration / 1e9)
+            GenTps = [double]$r.eval_count / ([double]$r.eval_duration / 1e9)
         }
-        return $Preferred
+    } catch {
+        return [pscustomobject]@{ Ok = $false; Error = $_.Exception.Message; GpuShare = 0.0; PromptTps = 0.0; GenTps = 0.0 }
     }
-    return $first
+}
+
+function Write-HardwareReport([object]$Hardware) {
+    Write-Ok "Процессор: $($Hardware.Cpu), ядер: $($Hardware.Cores)"
+    $speed = ''
+    if ($Hardware.MemoryMTs -gt 0) { $speed = ", $($Hardware.MemoryMTs) МТ/с, модулей: $($Hardware.MemoryModules)" }
+    Write-Ok "RAM: $($Hardware.RamGB) ГБ (свободно сейчас: $($Hardware.FreeRamGB) ГБ$speed)"
+    if ($Hardware.Gpus.Count -eq 0) { Write-Ok 'Видеокарта: не найдена, расчёт на процессоре' }
+    foreach ($gpu in $Hardware.Gpus) {
+        if ($gpu.Usable) { Write-Ok "Видеокарта: $($gpu.Name), VRAM $($gpu.VramGB) ГБ" }
+        elseif ($gpu.Vendor -eq 'NVIDIA' -or $gpu.Name -match 'NVIDIA') { Write-Wrn "Видеокарта $($gpu.Name) не будет использована: $($gpu.Note). Обновите драйвер: https://www.nvidia.com/drivers" }
+        else { Write-Ok "Видеокарта: $($gpu.Name) - $($gpu.Note), расчёт на процессоре" }
+    }
+    if ($null -ne $Hardware.DiskFreeGB) { Write-Ok "Диск для моделей ($($Hardware.ModelsDir)): свободно $($Hardware.DiskFreeGB) ГБ" }
+}
+
+function Format-Speed([double]$PromptTps, [double]$GenTps) {
+    $wait = [math]::Round((Get-FirstAnswerSec $PromptTps $GenTps))
+    return "генерация $([math]::Round($GenTps, 1)) ток/с, чтение $([math]::Round($PromptTps)) ток/с, первый ответ в новом чате ~$wait с"
+}
+
+function Write-CandidateReport([object[]]$Candidates) {
+    foreach ($c in $Candidates) {
+        $place = 'процессор'
+        if ($c.GpuShare -ge 1) { $place = 'видеокарта' }
+        elseif ($c.GpuShare -gt 0) { $place = "видеокарта $([math]::Round($c.GpuShare * 100))% + процессор" }
+        Write-Host "      $($c.Tag) [$($c.FileGB) ГБ, $place]: $(Format-Speed $c.PromptTps $c.GenTps)"
+    }
+}
+
+# Скачивает модель, если её ещё нет. $true - модель на месте.
+function Install-Model([string]$Exe, [string]$Tag) {
+    if ((Get-InstalledModels) -contains $Tag) {
+        Write-Ok "Уже скачана: $Tag"
+        return $true
+    }
+    Write-Host "    Скачиваю $Tag..."
+    Invoke-Native { & $Exe pull $Tag } | Out-Host
+    return ((Get-InstalledModels) -contains $Tag)
+}
+
+# Подбор: скачать лучшую по оценке модель, замерить, при медленной работе
+# перейти к более лёгкой. Возвращает тег и замер.
+function Find-BestModel([string]$Exe, [object]$Hardware) {
+    $before = @(Get-InstalledModels)
+    $exclude = @()
+    $tried = @()
+    $factor = 1.0
+    $chosen = $null
+
+    $best = @(Select-ModelCandidates -Hardware $Hardware -Installed $before)[0]
+    $unlimited = $Hardware.PSObject.Copy()
+    $unlimited.DiskFreeGB = $null
+    $ideal = @(Select-ModelCandidates -Hardware $unlimited)[0]
+    if ($null -eq $best) { throw "Мало места на диске: свободно $($Hardware.DiskFreeGB) ГБ, нужно хотя бы $([math]::Ceiling($ideal.FileGB + 2)) ГБ для $($ideal.Tag)." }
+    if ($ideal.Tag -ne $best.Tag) {
+        Write-Wrn "Лучше подошла бы $($ideal.Tag), но для неё нужно $([math]::Ceiling($ideal.FileGB + 2)) ГБ на диске, а свободно $($Hardware.DiskFreeGB) ГБ. Можно удалить ненужные модели (ollama list, ollama rm <тег>) и запустить с -Full."
+    }
+
+    while ($null -eq $chosen -and $tried.Count -lt 4) {
+        $candidates = @(Select-ModelCandidates -Hardware $Hardware -Installed (Get-InstalledModels) -Exclude $exclude -SpeedFactor $factor)
+        if ($candidates.Count -eq 0) { break }
+        $next = $candidates[0]
+        # После первого замера переходить на более медленный вариант смысла нет.
+        if ($tried.Count -gt 0 -and $next.FirstAnswerSec -ge ($tried | Measure-Object FirstAnswerSec -Minimum).Minimum) { break }
+        $exclude += $next.Tag
+        Write-Ok "Подходит: $($next.Tag) ($($next.FileGB) ГБ). Оценка: $(Format-Speed $next.PromptTps $next.GenTps)"
+        if (-not (Install-Model $Exe $next.Tag)) {
+            Write-Wrn "Не удалось скачать $($next.Tag) - пробую следующий вариант."
+            continue
+        }
+        Write-Host '    Замеряю реальную скорость (до нескольких минут)...'
+        $speed = Measure-ModelSpeed $next.Tag
+        if (-not $speed.Ok) {
+            Write-Wrn "Модель $($next.Tag) не запустилась: $($speed.Error)"
+            continue
+        }
+        Write-Ok "Замер: $(Format-Speed $speed.PromptTps $speed.GenTps); на видеокарте $([math]::Round($speed.GpuShare * 100))%"
+        $entry = Get-ModelCatalog | Where-Object { $_.Tag -eq $next.Tag }
+        if ($Hardware.VramGB -ge 3.5 -and $speed.GpuShare -lt 0.01) {
+            Write-Wrn 'Ollama не использует видеокарту (обычно нужен свежий драйвер) - подбираю модель для процессора.'
+            $Hardware.VramGB = 0.0
+            $next = Get-ModelEstimate -Entry $entry -Hardware $Hardware -SpeedFactor $factor
+        }
+        $wait = Get-FirstAnswerSec $speed.PromptTps $speed.GenTps
+        $result = [pscustomobject]@{ Tag = $next.Tag; PromptTps = $speed.PromptTps; GenTps = $speed.GenTps; FirstAnswerSec = $wait }
+        $tried += $result
+        if (Test-SpeedAcceptable $speed.PromptTps $speed.GenTps) { $chosen = $result; break }
+        Write-Wrn "$($next.Tag) для этого компьютера медленная - ищу модель полегче."
+        # Поправляем остальные оценки на то, насколько ошиблись с этой.
+        $factor = [math]::Max(0.05, [math]::Min(1.0, $factor * $next.FirstAnswerSec / $wait))
+    }
+    if ($null -eq $chosen) { $chosen = $tried | Sort-Object FirstAnswerSec | Select-Object -First 1 }
+    if ($null -eq $chosen) { throw 'Ни одна модель не скачалась и не запустилась. Проверьте интернет и свободное место на диске и повторите.' }
+
+    # Убираем только то, что сами скачали в этом запуске и забраковали.
+    foreach ($tag in $exclude) {
+        if ($tag -ne $chosen.Tag -and $before -notcontains $tag -and (Get-InstalledModels) -contains $tag) {
+            Invoke-Native { & $Exe rm $tag } | Out-Host
+        }
+    }
+    return $chosen
+}
+
+# Итог подбора хранится рядом с конфигом: по нему работает быстрый запуск.
+function Read-State([string]$Path) {
+    if (-not (Test-Path $Path)) { return $null }
+    try { return ([IO.File]::ReadAllText($Path) | ConvertFrom-Json) } catch { return $null }
 }
 
 function Start-OllamaServer([string]$Exe) {
@@ -199,52 +337,68 @@ try {
     }
     $patchPath = Join-Path $DshHome 'cordis.patch.yml'
     $envPath = Join-Path $DshHome '.env'
+    $statePath = Join-Path $DshHome 'free-mode.json'
     Write-Ok "DSH_HOME: $DshHome"
 
+    # --------------------------------------------------------- ресурсы компьютера
+    Write-Step '[1/6] Ресурсы компьютера'
+    $hardware = Get-HardwareProfile
+    $fingerprint = $hardware.Fingerprint
+    Write-HardwareReport $hardware
+
+    if ($DryRun) {
+        $installed = @()
+        if (Test-OllamaPort) { $installed = Get-InstalledModels }
+        $candidates = @(Select-ModelCandidates -Hardware $hardware -Installed $installed)
+        Write-Step 'Модели по порядку предпочтения (оценка до замера)'
+        if ($candidates.Count -eq 0) { Write-Wrn 'Не хватает места на диске даже для самой маленькой модели.' }
+        Write-CandidateReport $candidates
+        Write-Host '    Режим -DryRun: ничего не скачано и не изменено.'
+        if ($transcriptOn) { try { Stop-Transcript | Out-Null } catch { } }
+        exit 0
+    }
+
     # ------------------------------------------------------- определение режима
-    # Быстрый проход: сервер отвечает, есть модели, конфиг с провайдером ollama,
-    # ключ-заглушка на месте и окно контекста уже выставлено.
-    $serverUp = Test-OllamaPort
-    $configReady = (Test-Path $patchPath) -and ((Get-Content $patchPath -Raw -ErrorAction SilentlyContinue) -match 'id:\s*llm-pi-ai')
+    $ollama = Get-OllamaExe
+    $state = Read-State $statePath
+    # Модель, заданная вручную через -Model, действует и в следующих запусках.
+    if ($Model -eq '' -and -not $Full -and $state -and -not $state.auto) { $Model = $state.model }
+
     $keyReady = (Test-Path $envPath) -and ((Get-Content $envPath -Raw -ErrorAction SilentlyContinue) -match '(?m)^\s*OLLAMA_API_KEY=')
     $userCtx = [Environment]::GetEnvironmentVariable('OLLAMA_CONTEXT_LENGTH', 'User')
-    $ctxReady = ($userCtx -eq [string]$ContextLength)
-    $fast = (-not $Full) -and $serverUp -and $configReady -and $keyReady -and $ctxReady
+    $userKeep = [Environment]::GetEnvironmentVariable('OLLAMA_KEEP_ALIVE', 'User')
+    $serverEnvReady = ($userCtx -eq [string]$ContextLength) -and $userKeep
+    $modelReady = $state -and $state.model -and ($Model -eq '' -or $Model -eq $state.model) -and
+        (-not $state.auto -or ($state.fingerprint -eq $fingerprint -and $state.catalog -eq $CatalogVersion)) -and
+        ($state.configManual -or (Get-ConfiguredModel $patchPath) -eq $state.model)
+    $fast = (-not $Full) -and $ollama -and $modelReady -and $keyReady -and $serverEnvReady
 
-    $ollama = Get-OllamaExe
+    if ($fast) {
+        # После перезагрузки ПК портативная Ollama не запущена - это не повод
+        # проходить всю настройку заново.
+        $env:OLLAMA_CONTEXT_LENGTH = $userCtx
+        $env:OLLAMA_KEEP_ALIVE = $userKeep
+        if (-not (Test-OllamaPort)) { Start-OllamaServer $ollama | Out-Null }
+        if ((Get-InstalledModels) -notcontains $state.model) { $fast = $false }
+    }
 
     if ($fast) {
         # ---------------------------------------------------------- быстрый путь
-        Write-Step '[быстро] Всё уже настроено — пропускаю установку и запись'
-        if (-not $ollama) { throw 'Ollama не найден, но конфиг настроен. Запустите с параметром -Full.' }
-        Write-Ok "Ollama: $ollama; конфиг и ключ на месте; OLLAMA_CONTEXT_LENGTH=$ContextLength"
-
-        # Есть ли вообще модели (удаление одной модели не должно ломать путь).
-        $listOut = Invoke-Native { & $ollama list 2>$null } | Out-String
-        $hasModels = $false
-        foreach ($line in ($listOut -split "`n")) {
-            $name = ($line -split '\s+')[0]
-            if ($name -and $name -ne 'NAME') { $hasModels = $true; break }
-        }
-        if (-not $hasModels) { throw 'Модели Ollama не найдены. Запустите с параметром -Full.' }
-
-        $resolved = Resolve-ModelTag $ollama $Model
+        Write-Step '[быстро] Модель уже подобрана для этого компьютера'
+        $resolved = $state.model
         Write-Ok "Модель: $resolved"
-
         if (-not $SkipProbe) {
             Write-Step '[быстро] Проверка инференса'
-            $probe = Invoke-InferenceProbe $resolved 1 120
+            $probe = Invoke-InferenceProbe $resolved 1 300
             if (-not $probe.Ok) { throw "Инференс не отвечает ($($probe.Err)). Запустите с параметром -Full." }
         }
     } else {
         # ------------------------------------------------------------ полный путь
         if ($Full) { Write-Step '[полный] Принудительная настройка (-Full)' }
-        else { Write-Step '[настройка] Обнаружены недостающие элементы — полная настройка' }
-        $ramGB = [int]((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
-        Write-Ok "RAM: $ramGB ГБ"
+        else { Write-Step '[настройка] Подбираю модель под этот компьютер' }
 
-        # --- шаг 1: Ollama
-        Write-Step '[1/6] Поиск/установка Ollama'
+        # --- шаг 2: Ollama
+        Write-Step '[2/6] Поиск/установка Ollama'
         if (-not $ollama) {
             if ($NoOllamaInstall) {
                 throw "Ollama не найден. Установите: https://ollama.com/download/windows и повторите запуск."
@@ -291,71 +445,54 @@ try {
         }
         Write-Ok "Ollama: $ollama"
 
-        # --- шаг 2: сервер
-        Write-Step '[2/6] Сервер Ollama'
+        # --- шаг 3: сервер и его настройки (до замера: он идёт с рабочим окном)
+        Write-Step "[3/6] Сервер Ollama, OLLAMA_CONTEXT_LENGTH=$ContextLength"
+        if (-not $serverEnvReady) {
+            [Environment]::SetEnvironmentVariable('OLLAMA_CONTEXT_LENGTH', [string]$ContextLength, 'User')
+            # По умолчанию модель выгружается через 5 минут простоя, и следующий
+            # вопрос снова ждёт загрузку и чтение всего промпта.
+            if (-not $userKeep) {
+                $userKeep = '1h'
+                [Environment]::SetEnvironmentVariable('OLLAMA_KEEP_ALIVE', $userKeep, 'User')
+            }
+        }
+        $env:OLLAMA_CONTEXT_LENGTH = [string]$ContextLength
+        $env:OLLAMA_KEEP_ALIVE = $userKeep
         if (-not (Test-OllamaPort)) {
             Write-Host '    Сервер не отвечает — запускаю ollama serve...'
             if (-not (Start-OllamaServer $ollama)) { throw "Ollama не поднялся на $BaseUrl за 30 секунд." }
-        }
-        Write-Ok "Сервер отвечает: $BaseUrl"
-
-        # --- шаг 3: модель
-        Write-Step '[3/6] Модель под вашу RAM'
-        if ($Model -ne '') {
-            $candidates = @($Model)
-            Write-Ok "Модель задана вручную: $Model"
-        } elseif ($ramGB -ge 32) {
-            $candidates = @('qwen3.8:27b', 'qwen3:32b', 'qwen3:14b', 'qwen3:8b')
-        } elseif ($ramGB -ge 16) {
-            $candidates = @('qwen3:14b', 'qwen3:8b', 'qwen3:4b')
-        } elseif ($ramGB -ge 8) {
-            $candidates = @('qwen3:8b', 'qwen3:4b', 'qwen3:1.7b')
-        } else {
-            $candidates = @('qwen3:4b', 'qwen3:1.7b')
-        }
-        Write-Ok ("Кандидаты (по убыванию): " + ($candidates -join ', '))
-
-        # Уже скачанная модель из кандидатов — без pull (быстрый повторный прогон).
-        $listOut = Invoke-Native { & $ollama list 2>$null } | Out-String
-        $installed = @()
-        foreach ($line in ($listOut -split "`n")) {
-            $name = ($line -split '\s+')[0]
-            if ($name -and $name -ne 'NAME') { $installed += $name }
-        }
-        $pulled = $null
-        foreach ($tag in $candidates) {
-            foreach ($have in $installed) {
-                if ($have -eq $tag -or $have -like "$tag*") { $pulled = $have; break }
-            }
-            if ($pulled) { break }
-        }
-        if ($pulled) {
-            Write-Ok "Уже установлена: $pulled — скачивание не требуется"
-        } else {
-            foreach ($tag in $candidates) {
-                Write-Host "    Скачиваю $tag (может занять 10-30 минут при первом запуске)..."
-                Invoke-Native { & $ollama pull $tag }
-                if ($LASTEXITCODE -eq 0) { $pulled = $tag; break }
-                Write-Wrn "Не удалось скачать $tag — пробую следующий вариант."
-            }
-        }
-        if (-not $pulled) { throw "Ни одна модель не скачалась. Проверьте доступ в интернет и повторите." }
-        $resolved = Resolve-ModelTag $ollama $pulled
-        Write-Ok "Модель готова: $resolved"
-
-        # --- шаг 4: контекст + перезапуск (только когда ctx реально меняется)
-        Write-Step "[4/6] OLLAMA_CONTEXT_LENGTH=$ContextLength"
-        if (-not $ctxReady) {
-            [Environment]::SetEnvironmentVariable('OLLAMA_CONTEXT_LENGTH', [string]$ContextLength, 'User')
-            $env:OLLAMA_CONTEXT_LENGTH = [string]$ContextLength
+        } elseif (-not $serverEnvReady) {
             if ($NoOllamaRestart) {
                 Write-Wrn "Перезапуск пропущен (-NoOllamaRestart). Перезапустите Ollama вручную, иначе сервер работает со старым окном контекста."
             } else {
                 Restart-OllamaServer $ollama | Out-Null
             }
-        } else {
-            Write-Ok 'Переменная окружения уже установлена — перезапуск не требуется'
         }
+        Write-Ok "Сервер отвечает: $BaseUrl"
+
+        # --- шаг 4: модель
+        Write-Step '[4/6] Модель'
+        if ($Model -ne '') {
+            if ($Model -notmatch ':') { $Model = "${Model}:latest" }
+            Write-Ok "Модель задана вручную: $Model (вернуть автоподбор: параметр -Full без -Model)"
+            if (-not (Install-Model $ollama $Model)) { throw "Не удалось скачать $Model. Проверьте тег на https://ollama.com/library и доступ в интернет." }
+            $speed = Measure-ModelSpeed $Model
+            if ($speed.Ok) { Write-Ok "Замер: $(Format-Speed $speed.PromptTps $speed.GenTps)" }
+            else { Write-Wrn "Замер не удался: $($speed.Error)" }
+            $best = [pscustomobject]@{ Tag = $Model; PromptTps = $speed.PromptTps; GenTps = $speed.GenTps }
+        } else {
+            $best = Find-BestModel $ollama $hardware
+        }
+        $resolved = $best.Tag
+        Write-Ok "Выбрана модель: $resolved"
+        if (-not (Test-SpeedAcceptable $best.PromptTps $best.GenTps)) {
+            Write-Wrn 'Для этого компьютера локальная модель будет медленной. Быстрее станет с видеокартой от 8 ГБ VRAM.'
+        }
+
+        # Размышления оставляем включёнными только там, где их почти не ждёшь.
+        $canThink = Test-ModelCanThink $resolved
+        $thinkByDefault = $canThink -and $best.GenTps -ge 25
+        if ($canThink -and -not $thinkByDefault) { Write-Ok 'Размышления по умолчанию выключены ради скорости (включаются в выборе модели dsh: high)' }
 
         # --- шаг 5: запись конфига (merge-safe)
         Write-Step "[5/6] Конфиг: $patchPath"
@@ -363,50 +500,26 @@ try {
             New-Item -ItemType Directory -Path $DshHome -Force | Out-Null
         }
 
-        $entry = @"
-# Записано free-mode/setup.ps1 $(Get-Date -Format 'yyyy-MM-dd HH:mm')
-# Бесплатный режим: локальная модель Ollama, без ключей и кредитов.
-- id: llm-pi-ai
-  config:
-    providers:
-      ollama:
-        displayName: "Ollama (local, free)"
-        apiKeyEnv: OLLAMA_API_KEY
-        api: openai-completions
-        baseURL: $BaseUrl/v1
-        streamIdleTimeoutMs: 600000
-        defaultContextWindow: $ContextLength
-        defaultMaxTokens: $MaxTokens
-        compat:
-          supportsDeveloperRole: false
-        models:
-          - id: "$resolved"
-            name: "Ollama $resolved (local)"
-            contextWindow: $ContextLength
-            maxTokens: $MaxTokens
-            input: [text]
-
-- id: agent-default-model
-  config:
-    provider: ollama
-    model: "$resolved"
-"@
-
-        if (-not (Test-Path $patchPath)) {
-            [IO.File]::WriteAllText($patchPath, $entry + "`r`n", (New-Object Text.UTF8Encoding($false)))
-            Write-Ok "Создан $patchPath"
-        } else {
-            $existing = Get-Content -Path $patchPath -Raw -ErrorAction SilentlyContinue
-            if ($null -eq $existing) { $existing = '' }
-            if ($existing -match 'id:\s*llm-pi-ai') {
-                Write-Wrn "В $patchPath уже есть запись 'id: llm-pi-ai' — файл НЕ изменён, чтобы ничего не затереть. Объедините вручную по образцу free-mode\cordis.patch.yml."
-            } else {
-                $sep = ""
-                if ($existing.TrimEnd() -ne '') { $sep = "`r`n`r`n" }
-                [IO.File]::AppendAllText($patchPath, $sep + $entry + "`r`n", (New-Object Text.UTF8Encoding($false)))
-                Write-Ok "Дописан провайдер ollama в существующий $patchPath"
-            }
+        $block = New-FreeModeConfigBlock -Tag $resolved -BaseUrl $BaseUrl -ContextLength $ContextLength `
+            -MaxTokens $MaxTokens -CanThink $canThink -ThinkByDefault $thinkByDefault
+        $previous = Get-ConfiguredModel $patchPath
+        $written = Set-FreeModeConfig $patchPath $block
+        switch ($written) {
+            'created'  { Write-Ok "Создан $patchPath" }
+            'updated'  { Write-Ok "Обновлён блок free-mode в $patchPath (копия прежнего файла: $patchPath.bak)" }
+            'appended' { Write-Ok "Дописан провайдер ollama в существующий $patchPath" }
+            'manual'   { Write-Wrn "В $patchPath есть ваша собственная запись llm-pi-ai или agent-default-model — файл НЕ изменён. Чтобы dsh взял подобранную модель, впишите в него '$resolved' по образцу free-mode\cordis.patch.yml." }
         }
+        if ($previous -and $previous -ne $resolved -and $written -eq 'updated' -and (Get-InstalledModels) -contains $previous) {
+            Write-Ok "Прежняя модель $previous осталась на диске. Удалить: & `"$ollama`" rm $previous"
+        }
+
+        $newState = [pscustomobject]@{
+            model = $resolved; auto = ($Model -eq ''); fingerprint = $fingerprint; catalog = $CatalogVersion
+            configManual = ($written -eq 'manual')
+            genTps = [math]::Round($best.GenTps, 1); promptTps = [math]::Round($best.PromptTps, 1)
+        }
+        [IO.File]::WriteAllText($statePath, ($newState | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
 
         $profilePatches = Get-ChildItem -Path (Join-Path $DshHome 'profiles') -Filter 'cordis.patch.yml' -Recurse -ErrorAction SilentlyContinue
         foreach ($pp in $profilePatches) {
@@ -467,6 +580,7 @@ try {
     # ------------------------------------------------------------------- итог
     Write-Host ''
     Write-Host '==================== ГОТОВО: БЕСПЛАТНЫЙ РЕЖИМ dsh ====================' -ForegroundColor Green
+    Write-Host "  Модель    : $resolved"
     Write-Host "  Провайдер : ollama -> $BaseUrl/v1 (только локально, в сеть ничего не уходит)"
     Write-Host '  Квоты     : не используются — задачи идут в локальную модель'
     Write-Host "  Файлы     : $patchPath"
