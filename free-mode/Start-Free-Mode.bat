@@ -1,8 +1,8 @@
 @echo off
 rem =========================================================================
 rem  DeepSeek Harness - FREE MODE launcher (no API keys, no credits, no quotas)
-rem  Sets up a local Ollama model (first run downloads it, later runs are
-rem  instant) and starts the app with the local model as the default.
+rem  Checks this PC (RAM, GPU, CPU, disk), downloads the local Ollama model
+rem  that suits it (first run only, later runs are quick) and starts the app with the local model as the default.
 rem  Full log of every run: free-mode\last-run.log
 rem  Details: free-mode\README.md
 rem =========================================================================
@@ -21,7 +21,8 @@ if not exist "%SETUP%" (
     exit /b 1
 )
 
-echo Running free-mode setup... First run may take 10-30 minutes (model download).
+echo Choosing the best local model for this PC...
+echo First run may take 10-30 minutes (model download and speed test).
 echo The full run log is written to: free-mode\last-run.log
 echo.
 

@@ -1,0 +1,101 @@
+name: Free-mode tests
+
+# Проверяет подбор модели на настоящей Windows. Релиз не собирает и не трогает.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - free-mode/**
+      - tests/**
+      - .github/workflows/free-mode-tests.yml
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    name: Подбор модели и конфиг (PowerShell 5.1)
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - shell: cmd
+        run: |
+          chcp 65001 >nul
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\free-mode.tests.ps1
+
+  e2e:
+    name: Настоящие Ollama, модель и dsh
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      DSH_HOME: ${{ github.workspace }}\dsh-home
+      DSH_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - name: Подбор без изменений (-DryRun)
+        shell: cmd
+        run: |
+          chcp 65001 >nul
+          powershell -NoProfile -ExecutionPolicy Bypass -File free-mode\setup.ps1 -DryRun
+      - name: Обновление с прежней версии (в конфиге qwen3:14b)
+        shell: cmd
+        run: |
+          chcp 65001 >nul
+          mkdir "%DSH_HOME%"
+          copy tests\fixtures\legacy.cordis.patch.yml "%DSH_HOME%\cordis.patch.yml"
+          powershell -NoProfile -ExecutionPolicy Bypass -File free-mode\setup.ps1 || exit /b 1
+          copy free-mode\last-run.log first-run.log
+          type "%DSH_HOME%\cordis.patch.yml"
+          type "%DSH_HOME%\free-mode.json"
+      - name: Конфиг переключён на подобранную модель
+        shell: pwsh
+        run: |
+          $state = Get-Content "$env:DSH_HOME\free-mode.json" -Raw | ConvertFrom-Json
+          $patch = Get-Content "$env:DSH_HOME\cordis.patch.yml" -Raw
+          if ($patch -match 'qwen3:14b') { throw 'осталась прежняя модель' }
+          if (-not $patch.Contains("model: `"$($state.model)`"")) { throw 'модель в конфиге не совпала' }
+          if ($patch -notmatch 'id: my-plugin') { throw 'потеряны записи пользователя' }
+          # Вымышленная запись своё отработала, dsh с ней запускать не нужно.
+          ($patch -replace '(?ms)^- id: my-plugin\s+disabled: true\s*', '') | Set-Content "$env:DSH_HOME\cordis.patch.yml" -NoNewline
+      - name: Повторный запуск идёт быстрым путём
+        shell: cmd
+        run: |
+          chcp 65001 >nul
+          powershell -NoProfile -ExecutionPolicy Bypass -File free-mode\setup.ps1 || exit /b 1
+          findstr /C:"Реальный запрос" free-mode\last-run.log && exit /b 1
+          exit /b 0
+      - name: dsh отвечает через подобранную модель
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          npm install --prefix "$env:RUNNER_TEMP\dsh" "@deepseek-ai/dsh@0.3.0-rc.4" --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { throw 'npm install' }
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\work" | Out-Null
+          Set-Location "$env:RUNNER_TEMP\work"
+          $sw = [Diagnostics.Stopwatch]::StartNew()
+          $out = & "$env:RUNNER_TEMP\dsh\node_modules\.bin\dsh.cmd" headless "Reply with one word: hello" | Out-String
+          $code = $LASTEXITCODE
+          Write-Host "Ответ за $([math]::Round($sw.Elapsed.TotalSeconds)) с, код ${code}: $out"
+          Write-Host "::notice title=dsh::$([math]::Round($sw.Elapsed.TotalSeconds)) с, код ${code}: $($out.Trim() -replace "`r?`n", '%0A')"
+          if ($code -ne 0 -or -not $out.Trim()) { throw 'dsh не ответил' }
+      - name: Ход последнего запуска - в аннотации
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($log in 'first-run.log', 'free-mode\last-run.log') {
+            if (-not (Test-Path $log)) { continue }
+            $lines = Get-Content $log | Where-Object { $_ -match '^==>|OK:|ВНИМАНИЕ|ОШИБКА|ток/с' }
+            $text = ($lines | Select-Object -Last 60) -join "`n"
+            Write-Host "::notice title=$log::$($text -replace '%', '%25' -replace "`r", '' -replace "`n", '%0A')"
+          }
+      - name: Лог setup.ps1
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: free-mode-log
+          path: free-mode/last-run.log
+          if-no-files-found: ignore

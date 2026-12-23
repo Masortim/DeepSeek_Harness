@@ -1,0 +1,30 @@
+# Мои настройки
+- id: my-plugin
+  disabled: true
+
+# Записано free-mode/setup.ps1 2026-12-20 10:15
+# Бесплатный режим: локальная модель Ollama, без ключей и кредитов.
+- id: llm-pi-ai
+  config:
+    providers:
+      ollama:
+        displayName: "Ollama (local, free)"
+        apiKeyEnv: OLLAMA_API_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:11434/v1
+        streamIdleTimeoutMs: 600000
+        defaultContextWindow: 32768
+        defaultMaxTokens: 8192
+        compat:
+          supportsDeveloperRole: false
+        models:
+          - id: "qwen3:14b"
+            name: "Ollama qwen3:14b (local)"
+            contextWindow: 32768
+            maxTokens: 8192
+            input: [text]
+
+- id: agent-default-model
+  config:
+    provider: ollama
+    model: "qwen3:14b"

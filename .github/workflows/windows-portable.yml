@@ -536,6 +536,7 @@ jobs:
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'README-PORTABLE.txt'
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'free-mode/README.md'
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'free-mode/setup.ps1'
+          unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'free-mode/free-mode-lib.ps1'
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'Start-Free-Mode.bat'
           unzip -l DeepSeek-Harness-*-win-x64-portable.zip | grep -F 'ollama/ollama.exe'
           unzip -o -j DeepSeek-Harness-*-win-x64-portable.zip 'DeepSeek Harness.exe' -d extracted >/dev/null
