@@ -123,6 +123,10 @@ function Invoke-InferenceProbe([string]$Tag, [int]$Attempts, [int]$TimeoutSec) {
             if ($resp -and $resp.choices -and $resp.choices.Count -gt 0) {
                 $text = [string]$resp.choices[0].message.content
             }
+            # PowerShell 5.1 читает JSON без charset как Latin-1, а это UTF-8.
+            if ($PSVersionTable.PSVersion.Major -lt 6) {
+                $text = [Text.Encoding]::UTF8.GetString([Text.Encoding]::GetEncoding(28591).GetBytes($text))
+            }
             if ($text.Trim() -ne '') {
                 $probeOk = $true
                 Write-Ok "Модель ответила: $($text.Trim())"
