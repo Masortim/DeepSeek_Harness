@@ -85,16 +85,19 @@ jobs:
       - name: Облако без входа - адрес входа и понятная ошибка
         shell: pwsh
         run: |
+          trap { Write-Host "::error::$_"; exit 1 }
           Copy-Item free-mode\last-run.log free-run.log
           powershell -NoProfile -ExecutionPolicy Bypass -File free-mode\setup.ps1 -Cloud -SignInTimeoutSec 5
           if ($LASTEXITCODE -ne 1) { throw "ожидался код 1, получен $LASTEXITCODE" }
           $log = Get-Content free-mode\last-run.log -Raw
           if ($log -notmatch 'https://ollama\.com/connect\?' -or $log -notmatch 'не подтверждён') { throw 'нет адреса входа' }
           if ((Get-Content "$env:DSH_HOME\cordis.patch.yml" -Raw) -match 'ollama-cloud') { throw 'конфиг изменён без входа' }
+          exit 0  # код 1 от setup.ps1 здесь ожидаемый
       - name: "Облако: вход, настройка и ответ dsh (облако поддельное)"
         shell: pwsh
         timeout-minutes: 25
         run: |
+          trap { Write-Host "::error::$_"; exit 1 }
           $dsh = "$env:RUNNER_TEMP\dsh\node_modules\.bin\dsh.cmd"
           $sent = "$env:RUNNER_TEMP\cloud.log"
           Get-Process | Where-Object { $_.Name -like 'ollama*' } | Stop-Process -Force
