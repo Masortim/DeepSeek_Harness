@@ -1,0 +1,23 @@
+name: tmp cloud probe
+on:
+  push:
+    branches: [arena/7e1089f3-deepseek-harness]
+    paths: [.github/workflows/tmp-cloud-probe.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - run: |
+          note() { python3 -c "import sys;t=sys.stdin.read()[:3500];print('::notice title=$1::'+t.replace('%','%25').replace('\r','').replace('\n','%0A'))"; }
+          curl -fsSL https://ollama.com/install.sh | sh >/dev/null 2>&1; sleep 3
+          B=http://127.0.0.1:11434
+          curl -s $B/api/version | note version
+          curl -s -w '\n%{http_code}' -X POST $B/api/me | sed 's/key=[^"]*/key=X/' | note me
+          for m in deepseek-v4.1-flash:cloud gemma4:31b-cloud glm-5.3-flash:cloud gpt-oss:120b-cloud; do curl -s -w '\n%{http_code}' $B/api/show -d "{\"model\":\"$m\"}" | cut -c1-1500 | note "show $m"; done
+          curl -s -w '\n%{http_code}' https://ollama.com/api/show -d '{"model":"deepseek-v4.1-flash"}' | cut -c1-1500 | note "show direct"
+          curl -s -w '\n%{http_code}' $B/v1/chat/completions -H 'Content-Type: application/json' -d '{"model":"deepseek-v4.1-flash:cloud","messages":[{"role":"user","content":"hi"}],"max_tokens":5}' | sed 's/key=[^"]*/key=X/' | note chat
+          curl -s -w '\n%{http_code}' $B/api/balance | sed 's/key=[^"]*/key=X/' | note balance
+          curl -s $B/api/experimental/model-recommendations | cut -c1-700 | note recs
