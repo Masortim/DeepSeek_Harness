@@ -53,16 +53,26 @@ dsh можно заставить работать **бесплатно, без�
 
 1. При первом запуске откроется страница ollama.com: войдите в аккаунт (или
    создайте его) и подтвердите подключение. Скрипт сам дождётся подтверждения.
-2. Скрипт получит список облачных моделей, отправит выбранной короткий
-   проверочный запрос и откроет приложение.
-3. Все облачные модели появятся в выборе модели dsh с пометкой **`cloud, paid`**
-   (провайдер `Ollama Cloud (paid)`). По умолчанию — `deepseek-v4.1-flash`.
+2. Скрипт покажет список облачных моделей и спросит, какую использовать.
+   Введите имя, например `minimax-m3.1-flash:cloud`, или просто нажмите Enter:
+   останется прошлый выбор (в первый раз — `deepseek-v4.1-flash:cloud`).
+3. Выбранной модели уйдёт короткий проверочный запрос, затем откроется
+   приложение. Выбор запоминается.
 
-Выбрать другую модель по умолчанию (выбор запоминается):
+Имя можно взять на [ollama.com](https://ollama.com/search?c=cloud) и ввести в
+любом виде: `glm-5.4:cloud`, `glm-5.4`, `gemma4:31b-cloud` или
+`ollama run glm-5.4:cloud`. Модель, которой нет в списке, скрипт проверит в облаке
+и добавит. Для dsh она должна поддерживать инструменты (tools) и размышления
+(thinking).
+
+Все облачные модели появятся и в выборе модели dsh с пометкой **`cloud, paid`**
+(провайдер `Ollama Cloud (paid)`).
+
+Запуск сразу с нужной моделью, без вопроса:
 
 ```powershell
-.\Start-Cloud-Mode.bat glm-5.4
-powershell -ExecutionPolicy Bypass -File .\free-mode\setup.ps1 -CloudModel glm-5.4 -Launch   # то же самое
+.\Start-Cloud-Mode.bat minimax-m3.1-flash:cloud
+powershell -ExecutionPolicy Bypass -File .\free-mode\setup.ps1 -CloudModel minimax-m3.1-flash:cloud -Launch   # то же самое
 ```
 
 **Вернуться к бесплатной локальной модели:** `Start-Free-Mode.bat`. Облачные
@@ -207,7 +217,7 @@ powershell -ExecutionPolicy Bypass -File .\free-mode\setup.ps1 -Launch
 .\setup.ps1 -NoOllamaInstall          # Ollama уже стоит, ничего не ставить
 .\setup.ps1 -SkipProbe                # без проверочного запроса
 .\setup.ps1 -Cloud                    # облачные модели Ollama (платно)
-.\setup.ps1 -CloudModel glm-5.4       # то же, с выбором модели по умолчанию
+.\setup.ps1 -CloudModel glm-5.4:cloud # то же с этой моделью, без вопроса
 ```
 
 **Дальше:** приложение уже запущено (при `-Launch`) — провайдер и модель по
