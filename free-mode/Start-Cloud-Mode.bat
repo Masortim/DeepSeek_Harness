@@ -3,7 +3,8 @@ rem =========================================================================
 rem  DeepSeek Harness - OLLAMA CLOUD launcher (large models, no GPU needed)
 rem  PAID: requests go to ollama.com and are billed to your Ollama account.
 rem  No model download. Back to the free local model: Start-Free-Mode.bat
-rem  Pick another default model:  Start-Cloud-Mode.bat glm-5.4
+rem  The script asks for a model, e.g. minimax-m3.1-flash:cloud (Enter = last).
+rem  Without the question:  Start-Cloud-Mode.bat minimax-m3.1-flash:cloud
 rem  Full log of every run: free-mode\last-run.log
 rem  Details: free-mode\README.md
 rem =========================================================================

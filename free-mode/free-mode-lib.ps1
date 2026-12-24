@@ -264,6 +264,9 @@ function Test-SpeedAcceptable([double]$PromptTps, [double]$GenTps) {
 
 # ---------------------------------------------------------- облачные модели
 
+# Имя попадает в YAML, поэтому ничего, кроме этих символов, не пропускаем.
+$CloudNamePattern = '^[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9._-]+)?$'
+
 # Имена приходят с ollama.com/api/tags (gemma4:31b), а местный сервер отправляет
 # в облако только имена с пометкой: gemma4:31b-cloud, glm-5.4:cloud.
 function ConvertTo-CloudRef([string]$Name) {
@@ -275,7 +278,7 @@ function ConvertTo-CloudRef([string]$Name) {
 # копии (deepseek-v4.1-flash:1017) убираем, если есть основная.
 function Select-CloudModelNames([object[]]$Tags) {
     $names = @($Tags | Where-Object {
-        $_.name -match '^[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9._-]+)?$' -and
+        $_.name -match $CloudNamePattern -and
         @($_.capabilities) -contains 'tools' -and @($_.capabilities) -contains 'completion' -and
         @($_.capabilities) -contains 'thinking'
     } | ForEach-Object { $_.name } | Select-Object -Unique)
@@ -283,7 +286,8 @@ function Select-CloudModelNames([object[]]$Tags) {
 }
 
 # Описание модели для конфига по ответу /api/show ($null, если ответа нет).
-function New-CloudModel([string]$Name, [object]$Show) {
+# $Custom - модели нет в общем списке, её ввёл пользователь.
+function New-CloudModel([string]$Name, [object]$Show, [bool]$Custom = $false) {
     $context = 131072
     $values = @()
     $default = $null
@@ -317,17 +321,28 @@ function New-CloudModel([string]$Name, [object]$Show) {
         # поэтому на ответ отдаём восьмую часть (так же считает сама Ollama), но не
         # больше 64К: предел ответа каждой модели Ollama не сообщает.
         maxTokens = [int][math]::Min(65536, [math]::Floor($context / 8))
-        vision = $vision; levels = $levels; known = [bool]$Show
+        vision = $vision; levels = $levels; known = [bool]$Show; custom = $Custom
     }
 }
 
-# Имя из списка по тому, что написал пользователь: glm-5.4, glm-5.4:cloud, gemma4.
-function Resolve-CloudModelName([string]$Requested, [string[]]$Names) {
-    $base = $Requested.Trim() -replace '(:|-)cloud$', ''
-    if ($Names -contains $base) { return $base }
-    $found = @($Names | Where-Object { $_ -like "${base}:*" })
-    if ($base -and $found.Count -eq 1) { return $found[0] }
+# Имя модели из того, что ввёл пользователь: minimax-m3.1-flash:cloud,
+# gemma4:31b-cloud, glm-5.4 или строка, скопированная с сайта (ollama run ...).
+# '' - на имя модели не похоже.
+function ConvertFrom-CloudRef([string]$Text) {
+    $name = $Text.Trim().Trim('"', "'") -replace '^ollama\s+(run|pull)\s+', '' -replace '^https://ollama\.com/library/', ''
+    $name = $name.Trim() -replace '(:|-)cloud$', ''
+    if ($name -match $CloudNamePattern) { return $name }
     return ''
+}
+
+# Модели списка, подходящие под введённое имя: точное совпадение или, если тег
+# не указан, все теги этой модели (gemma4 -> gemma4:31b).
+function Find-CloudModelNames([string]$Requested, [string[]]$Names) {
+    $base = ConvertFrom-CloudRef $Requested
+    if (-not $base) { return @() }
+    $exact = @($Names | Where-Object { $_ -eq $base })
+    if ($exact.Count -gt 0) { return $exact }
+    return @($Names | Where-Object { $_ -like "${base}:*" })
 }
 
 # По умолчанию - недорогая модель для кода; если её сняли, первая по списку.

@@ -33,8 +33,8 @@
       -Model <тег>         точный тег модели вместо автоподбора; выбор
                            запоминается, вернуть автоподбор: -Full
       -Cloud               облачный режим вместо локальной модели
-      -CloudModel <имя>    облачная модель по умолчанию (включает -Cloud;
-                           запоминается), например glm-5.4
+      -CloudModel <имя>    облачная модель без вопроса при запуске (включает
+                           -Cloud; запоминается): minimax-m3.1-flash:cloud
       -SignInTimeoutSec    сколько ждать входа в аккаунт (по умолчанию 600)
       -DryRun              показать ресурсы ПК и выбор модели, ничего не меняя
       -ContextLength <N>   окно контекста (по умолчанию 32768)
@@ -463,7 +463,14 @@ function Get-CloudCatalog([object]$Cached) {
     }
     $names = @(Select-CloudModelNames @($list.Body.models))
     if ($names.Count -eq 0) { throw 'В облаке Ollama не нашлось моделей с поддержкой инструментов.' }
-    $sameList = $Cached -and ((@($Cached.models) | ForEach-Object { $_.name }) -join ' ') -ceq ($names -join ' ')
+    # Модели, которые пользователь добавил сам, остаются в списке.
+    $custom = @()
+    $listed = @()
+    if ($Cached) {
+        $custom = @($Cached.models | Where-Object { $_.custom -and $names -notcontains $_.name } | ForEach-Object { $_.name })
+        $listed = @($Cached.models | Where-Object { -not $_.custom } | ForEach-Object { $_.name })
+    }
+    $sameList = $Cached -and ($listed -join ' ') -ceq ($names -join ' ')
     if ($sameList -and -not $Full -and @($Cached.models | Where-Object { -not $_.known }).Count -eq 0) { return @($Cached.models) }
 
     Write-Host "    Уточняю параметры моделей ($($names.Count))..."
@@ -474,7 +481,52 @@ function Get-CloudCatalog([object]$Cached) {
         if ($show.Status -eq 200) { $info = $show.Body }
         $models += New-CloudModel $name $info
     }
+    foreach ($name in $custom) {
+        $show = Invoke-Http 'POST' "$BaseUrl/api/show" @{ model = (ConvertTo-CloudRef $name) }
+        if ($show.Status -eq 200) { $models += New-CloudModel $name $show.Body $true }
+        elseif ($show.Status -ne 404) { $models += $Cached.models | Where-Object { $_.name -eq $name } }
+    }
     return $models
+}
+
+# Модель по введённому имени: из списка, а если её там нет - прямо из облака.
+# Возвращает Entry (описание модели) или Error (что сказать пользователю).
+function Get-CloudModelByName([string]$Requested, [object[]]$Models) {
+    $entry = $null
+    $problem = ''
+    $name = ConvertFrom-CloudRef $Requested
+    $found = @(Find-CloudModelNames $Requested @($Models | ForEach-Object { $_.name }))
+    if (-not $name) { $problem = "'$Requested' не похоже на имя модели. Пример: minimax-m3.1-flash:cloud" }
+    elseif ($found.Count -eq 1) { $entry = $Models | Where-Object { $_.name -eq $found[0] } | Select-Object -First 1 }
+    elseif ($found.Count -gt 1) { $problem = "Уточните модель: $(@($found | ForEach-Object { ConvertTo-CloudRef $_ }) -join ', ')" }
+    else {
+        $ref = ConvertTo-CloudRef $name
+        $show = Invoke-Http 'POST' "$BaseUrl/api/show" @{ model = $ref }
+        if ($show.Status -eq 404) { $problem = "Модели $ref нет в облаке Ollama. Все облачные модели: https://ollama.com/search?c=cloud" }
+        elseif ($show.Status -ne 200) { $problem = "Не удалось проверить модель ${ref}: $($show.Status) $($show.Error)" }
+        else {
+            $missing = @('completion', 'tools', 'thinking' | Where-Object { @($show.Body.capabilities) -notcontains $_ })
+            if ($missing.Count -gt 0) { $problem = "Модель $ref не подходит для dsh: не поддерживает $($missing -join ', ')." }
+            else { $entry = New-CloudModel $name $show.Body $true }
+        }
+    }
+    return [pscustomobject]@{ Entry = $entry; Error = $problem }
+}
+
+# Спрашивает модель. Enter (или запуск без клавиатуры) оставляет $Default.
+function Read-CloudModel([object[]]$Models, [object]$Default) {
+    Write-Host ''
+    Write-Host '    Введите облачную модель Ollama, например minimax-m3.1-flash:cloud'
+    Write-Host "    Просто Enter - $($Default.id)"
+    foreach ($attempt in 1..5) {
+        $typed = ''
+        try { $typed = [string](Read-Host '    Модель') } catch { }
+        if (-not $typed.Trim()) { return $Default }
+        $answer = Get-CloudModelByName $typed $Models
+        if ($answer.Entry) { return $answer.Entry }
+        Write-Wrn $answer.Error
+    }
+    throw 'Модель не выбрана. Запустите ещё раз.'
 }
 
 # Остаток на счёте - справочно, ошибка запуску не мешает.
@@ -639,18 +691,23 @@ try {
         Write-Step '[3/5] Облачные модели'
         $models = @(Get-CloudCatalog $cloudState)
         $names = @($models | ForEach-Object { $_.name })
-        $chosen = ''
+        Write-Ok "Доступно моделей: $($names.Count) ($(@($models | ForEach-Object { $_.id }) -join ', '))"
         if ($CloudModel) {
-            $chosen = Resolve-CloudModelName $CloudModel $names
-            if (-not $chosen) { throw "Облачной модели '$CloudModel' нет. Доступны: $($names -join ', ')." }
-        } elseif ($cloudState) {
-            $chosen = Resolve-CloudModelName $cloudState.model $names
-            if (-not $chosen) { Write-Wrn "Модель $($cloudState.model) больше не доступна в облаке - выбираю другую." }
+            $answer = Get-CloudModelByName $CloudModel $models
+            if (-not $answer.Entry) { throw $answer.Error }
+            $entry = $answer.Entry
+        } else {
+            $default = ''
+            if ($cloudState) {
+                $default = $names | Where-Object { $_ -eq $cloudState.model } | Select-Object -First 1
+                if (-not $default) { Write-Wrn "Модель $($cloudState.model) больше не доступна в облаке." }
+            }
+            if (-not $default) { $default = Get-DefaultCloudModelName $names }
+            $entry = Read-CloudModel $models ($models | Where-Object { $_.name -eq $default } | Select-Object -First 1)
         }
-        if (-not $chosen) { $chosen = Get-DefaultCloudModelName $names }
-        $entry = $models | Where-Object { $_.name -eq $chosen }
-        Write-Ok "Доступно моделей: $($names.Count) ($($names -join ', '))"
-        Write-Ok "По умолчанию: $chosen (сменить: в выборе модели dsh или параметром -CloudModel)"
+        if ($names -notcontains $entry.name) { $models += $entry }
+        $chosen = $entry.name
+        Write-Ok "Выбрана модель: $($entry.id)"
         if (-not $SkipProbe) { Test-CloudModel $entry }
 
         Write-Step "[4/5] Конфиг: $patchPath"

@@ -103,9 +103,13 @@ Check 'облако: имя без тега' (ConvertTo-CloudRef 'glm-5.4') 'glm
 Check 'облако: имя с тегом' (ConvertTo-CloudRef 'gemma4:31b') 'gemma4:31b-cloud'
 Check 'облако: модель по умолчанию' (Get-DefaultCloudModelName $names) 'deepseek-v4.1-flash'
 Check 'облако: снята с облака' (Get-DefaultCloudModelName @('beam', 'glm-5.4')) 'beam'
-foreach ($pair in @('glm-5.4', 'glm-5.4'), @('glm-5.4:cloud', 'glm-5.4'), @('gemma4', 'gemma4:31b'), @('gemma4:31b-cloud', 'gemma4:31b'), @('gpt-oss', ''), @('нет такой', '')) {
-    Check "облако: запрошено $($pair[0])" (Resolve-CloudModelName $pair[0] $names) $pair[1]
+foreach ($pair in @('glm-5.4', 'glm-5.4'), @(' GLM-5.4:cloud ', 'glm-5.4'), @('gemma4', 'gemma4:31b'), @('gemma4:cloud', 'gemma4:31b'),
+    @('gemma4:31b-cloud', 'gemma4:31b'), @('ollama run gemma4:31b-cloud', 'gemma4:31b'), @('"glm-5.4:cloud"', 'glm-5.4'),
+    @('https://ollama.com/library/glm-5.4', 'glm-5.4'), @('gpt-oss', 'gpt-oss:120b gpt-oss:20b'), @('glm', ''), @('нет такой', ''), @('', '')) {
+    Check "облако: введено '$($pair[0])'" (@(Find-CloudModelNames $pair[0] $names) -join ' ') $pair[1]
 }
+Check 'облако: имени нет в списке' (ConvertFrom-CloudRef 'new-model:7b-cloud') 'new-model:7b'
+Check 'облако: в YAML не попадёт лишнее' (ConvertFrom-CloudRef 'x"; y: z') ''
 function Show([string]$Thinking, [int]$Context = 1048576) {
     "{`"capabilities`":[`"completion`",`"tools`",`"thinking`",`"vision`"],`"model_info`":{`"general.architecture`":`"x`",`"x.context_length`":$Context},`"thinking`":$Thinking}" | ConvertFrom-Json
 }
