@@ -110,7 +110,17 @@ jobs:
           Start-Sleep 8
           function Setup { powershell -NoProfile -ExecutionPolicy Bypass -File free-mode\setup.ps1 @args | Out-Host; $script:code = $LASTEXITCODE }
           function Bat([string]$Arg) { cmd /c "free-mode\Start-Cloud-Mode.bat $Arg < nul" | Out-Host; $script:code = $LASTEXITCODE }
-          function TypeIn([string[]]$Lines) { ($Lines -join "`r`n") + "`r`n" | Set-Content typed.txt -Encoding ascii -NoNewline; cmd /c 'free-mode\Start-Cloud-Mode.bat < typed.txt' | Out-Host; $script:code = $LASTEXITCODE; $script:log = Get-Content free-mode\last-run.log -Raw }
+          # Настоящий ввод с клавиатуры в отдельном окне консоли; строки через |.
+          function TypeIn([string]$Text) {
+            $p = Start-Process powershell -ArgumentList '-NoProfile -ExecutionPolicy Bypass -File free-mode\setup.ps1 -Cloud' -WindowStyle Hidden -PassThru
+            $null = $p.Handle
+            Start-Sleep 3
+            powershell -NoProfile -ExecutionPolicy Bypass -File tests\type-keys.ps1 -ProcessId $p.Id -Text $Text | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw 'не удалось послать нажатия клавиш' }
+            if (-not $p.WaitForExit(180000)) { $p.Kill(); throw 'скрипт ждёт ввода дольше 3 минут' }
+            $script:code = $p.ExitCode
+            $script:log = Get-Content free-mode\last-run.log -Raw
+          }
           function Patch { Get-Content "$env:DSH_HOME\cordis.patch.yml" -Raw }
           function Ask { Push-Location "$env:RUNNER_TEMP\work"; $script:out = (& $dsh headless 'Say hello' | Out-String).Trim(); $script:code = $LASTEXITCODE; Pop-Location }
 
@@ -135,7 +145,8 @@ jobs:
           $patch | Set-Content "$env:DSH_HOME\cordis.patch.yml" -NoNewline
 
           # Модель вводят с клавиатуры: сначала с опечаткой, затем верно.
-          TypeIn 'no-such-model:cloud', 'gpt-oss', 'minimax-m3.1-flash:cloud'
+          TypeIn 'no-such-model:cloud|gpt-oss|minimax-m3.1-flash:cloud'
+          Copy-Item free-mode\last-run.log typed-run.log
           if ($code -ne 0 -or $log -notmatch 'no-such-model:cloud нет в облаке' -or $log -notmatch 'Уточните модель: gpt-oss:120b-cloud') { throw 'неверное имя не распознано' }
           if ((Patch) -notmatch 'model: "minimax-m3\.1-flash:cloud"') { throw 'введённая модель не стала основной' }
           Ask
