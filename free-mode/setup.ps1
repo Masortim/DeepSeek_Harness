@@ -520,7 +520,7 @@ function Read-CloudModel([object[]]$Models, [object]$Default) {
     Write-Host "    Просто Enter - $($Default.id)"
     foreach ($attempt in 1..5) {
         $typed = ''
-        try { $typed = [string](Read-Host '    Модель') } catch { }
+        try { $typed = "$(Read-Host '    Модель')" } catch { }  # без клавиатуры Read-Host не вернёт ничего
         if (-not $typed.Trim()) { return $Default }
         $answer = Get-CloudModelByName $typed $Models
         if ($answer.Entry) { return $answer.Entry }
