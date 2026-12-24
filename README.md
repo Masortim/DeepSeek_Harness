@@ -44,6 +44,10 @@ powershell -ExecutionPolicy Bypass -File .\free-mode\setup.ps1 -DryRun   # то�
 
 Подробности — в [`free-mode/README.md`](free-mode/README.md).
 
+## Облачные модели Ollama (платно)
+
+Для слабого компьютера или больших моделей запустите **`Start-Cloud-Mode.bat`**: он откроет вход в аккаунт ollama.com и подключит облачные модели Ollama. Видеокарта, скачивание модели и API-ключ не нужны, но оплата идёт [по тарифам Ollama](https://ollama.com/pricing), а запросы уходят на её серверы. Вернуться к бесплатной локальной модели — `Start-Free-Mode.bat`. Подробнее — [здесь](free-mode/README.md#облачные-модели-ollama-платно).
+
 ## Как собирается
 
 Сборка выполняется GitHub Actions workflow'ом [`windows-portable.yml`](.github/workflows/windows-portable.yml) на hosted-раннере `windows-latest` из официального тега апстрима (по умолчанию `dsh-v0.3.0-rc.4`):

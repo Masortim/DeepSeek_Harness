@@ -20,6 +20,10 @@
     * Полный (-Full или автоматически: первый запуск, сменилось железо,
       обновился каталог моделей): подбор, скачивание, замер, запись конфига.
 
+    * Облачный (-Cloud, Start-Cloud-Mode.bat): модели в облаке Ollama. Нужен
+      аккаунт ollama.com, оплата по его тарифу; запросы уходят в интернет.
+      Локальная модель не скачивается. Вернуться: Start-Free-Mode.bat.
+
   Запуск (из папки portable, рядом с DeepSeek Harness.exe):
       Start-Free-Mode.bat
   или вручную:
@@ -28,6 +32,10 @@
   Параметры:
       -Model <тег>         точный тег модели вместо автоподбора; выбор
                            запоминается, вернуть автоподбор: -Full
+      -Cloud               облачный режим вместо локальной модели
+      -CloudModel <имя>    облачная модель по умолчанию (включает -Cloud;
+                           запоминается), например glm-5.4
+      -SignInTimeoutSec    сколько ждать входа в аккаунт (по умолчанию 600)
       -DryRun              показать ресурсы ПК и выбор модели, ничего не меняя
       -ContextLength <N>   окно контекста (по умолчанию 32768)
       -MaxTokens <N>       максимум вывода (по умолчанию 8192)
@@ -49,6 +57,9 @@ param(
     [string]$DshHome = '',
     [switch]$Full,
     [switch]$DryRun,
+    [switch]$Cloud,
+    [string]$CloudModel = '',
+    [int]$SignInTimeoutSec = 600,
     [switch]$Launch,
     [switch]$NoOllamaInstall,
     [switch]$NoOllamaRestart,
@@ -57,6 +68,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $BaseUrl = 'http://127.0.0.1:11434'
+# С этой скорости генерации размышления локальной модели включены по умолчанию.
+$ThinkMinTps = 25
+if ($CloudModel) { $Cloud = $true }
 . (Join-Path $PSScriptRoot 'free-mode-lib.ps1')
 
 function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan }
@@ -323,6 +337,228 @@ function Read-State([string]$Path) {
     try { return ([IO.File]::ReadAllText($Path) | ConvertFrom-Json) } catch { return $null }
 }
 
+# HTTP-запрос с кодом и телом ответа. Invoke-RestMethod в PowerShell 5.1 прячет
+# тело ошибок (там адрес входа и причина отказа) и ломает UTF-8.
+function Invoke-Http([string]$Method, [string]$Url, [object]$Body = $null, [int]$TimeoutSec = 30) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $response = $null
+    try {
+        $request = [Net.WebRequest]::Create($Url)
+        $request.Method = $Method
+        $request.Timeout = $TimeoutSec * 1000
+        $request.ReadWriteTimeout = $TimeoutSec * 1000
+        if ($request.RequestUri.IsLoopback) { $request.Proxy = $null }
+        if ($Method -ne 'GET') {
+            $bytes = [byte[]]@()
+            if ($null -ne $Body) { $bytes = [Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 6 -Compress)) }
+            $request.ContentType = 'application/json'
+            $request.ContentLength = $bytes.Length
+            $stream = $request.GetRequestStream()
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Close()
+        }
+        $response = $request.GetResponse()
+    } catch {
+        $e = $_.Exception
+        while ($e -and $e -isnot [Net.WebException]) { $e = $e.InnerException }
+        if (-not $e -or -not $e.Response) { return [pscustomobject]@{ Status = 0; Body = $null; Error = $_.Exception.Message } }
+        $response = $e.Response
+    }
+    try {
+        $reader = New-Object IO.StreamReader($response.GetResponseStream(), [Text.Encoding]::UTF8)
+        $text = $reader.ReadToEnd()
+    } finally { $response.Close() }
+    $parsed = $null
+    try { $parsed = $text | ConvertFrom-Json } catch { }
+    $message = $text
+    if ($parsed -and $parsed.error) {
+        $message = $parsed.error
+        if ($parsed.error -isnot [string]) { $message = $parsed.error.message }
+    }
+    return [pscustomobject]@{ Status = [int]$response.StatusCode; Body = $parsed; Error = [string]$message }
+}
+
+# Находит Ollama, при необходимости ставит. Возвращает путь к ollama.exe
+# (поэтому вывод установщиков идёт в Out-Host, а не в результат функции).
+function Install-Ollama {
+    $found = Get-OllamaExe
+    if ($found) { return $found }
+    if ($NoOllamaInstall) {
+        throw "Ollama не найден. Установите: https://ollama.com/download/windows и повторите запуск."
+    }
+    $installed = $false
+    $winget = Get-Command winget -ErrorAction SilentlyContinue
+    if ($winget) {
+        Write-Host '    Установка Ollama через winget...'
+        Invoke-Native { & winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements } | Out-Host
+        if ($LASTEXITCODE -eq 0) { $installed = $true }
+        else { Write-Wrn "winget завершился с кодом $LASTEXITCODE — пробую прямую загрузку установщика." }
+    } else {
+        Write-Wrn 'winget не найден — скачиваю установщик Ollama напрямую (официальный GitHub Releases).'
+    }
+    if (-not $installed) {
+        # Фолбэк без winget: официальный latest-редирект Ollama.
+        $setupUrl = 'https://github.com/ollama/ollama/releases/latest/download/OllamaSetup.exe'
+        $setupPath = Join-Path $env:TEMP 'OllamaSetup.exe'
+        Write-Host "    Загрузка установщика (~300-700 МБ, один раз): $setupUrl"
+        $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+        if ($curl) {
+            Invoke-Native { & curl.exe -L --retry 3 --connect-timeout 30 -o $setupPath $setupUrl } | Out-Host
+        } else {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            Invoke-WebRequest -Uri $setupUrl -OutFile $setupPath -UseBasicParsing
+        }
+        if ((-not (Test-Path $setupPath)) -or ((Get-Item $setupPath).Length -lt 50MB)) {
+            throw "Не удалось скачать установщик Ollama. Скачайте вручную: https://ollama.com/download/windows и повторите запуск (скрипт подхватит уже установленный Ollama)."
+        }
+        Write-Ok "Установщик загружен: $setupPath"
+        Write-Host '    Установка Ollama (если появится мастер установки — следуйте его шагам)...'
+        Start-Process -FilePath $setupPath -ArgumentList '/S' -Wait -PassThru | Out-Null
+        $found = Get-OllamaExe
+        if (-not $found) {
+            # Тихий режим не сработал — обычный мастер.
+            Write-Wrn 'Тихий режим не подтвердился — открываю мастер установки Ollama.'
+            Start-Process -FilePath $setupPath -Wait
+            $found = Get-OllamaExe
+        }
+    } else {
+        $found = Get-OllamaExe
+    }
+    if (-not $found) { throw "Ollama не установлен. Скачайте вручную: https://ollama.com/download/windows и повторите запуск." }
+    return $found
+}
+
+# Вход в аккаунт ollama.com: открывает страницу в браузере и ждёт подтверждения.
+function Connect-OllamaAccount([int]$TimeoutSec) {
+    $opened = $false
+    $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    while ($true) {
+        $me = Invoke-Http 'POST' "$BaseUrl/api/me"
+        if ($me.Status -eq 200 -and $me.Body.name) { return $me.Body }
+        if ($me.Status -eq 404 -or $me.Status -eq 405) { throw 'Эта версия Ollama не умеет работать с облаком. Обновите её: https://ollama.com/download/windows' }
+        if (-not $opened) {
+            if ($me.Status -ne 401) { throw "Не удалось проверить аккаунт Ollama ($($me.Status) $($me.Error)). Проверьте интернет и повторите." }
+            $url = [string]$me.Body.signin_url
+            if ($url -notlike 'https://ollama.com/*') { throw 'Ollama не вернула адрес для входа. Выполните "ollama signin" и повторите.' }
+            Write-Host '    Нужен вход в аккаунт Ollama. Открываю страницу в браузере - войдите и подтвердите подключение.'
+            Write-Host "    Если страница не открылась: $url"
+            try { Start-Process $url } catch { }
+            Write-Host "    Жду подтверждения (до $TimeoutSec с)..."
+            $opened = $true
+        }
+        if ((Get-Date) -ge $deadline) { throw 'Вход в аккаунт Ollama не подтверждён. Запустите ещё раз, когда будете готовы войти.' }
+        Start-Sleep -Seconds 3
+    }
+}
+
+# Облачные модели для dsh. Подробности запрашиваем, только если список изменился.
+function Get-CloudCatalog([object]$Cached) {
+    $list = Invoke-Http 'GET' 'https://ollama.com/api/tags'
+    if ($list.Status -ne 200) {
+        if ($Cached) {
+            Write-Wrn 'Список облачных моделей сейчас недоступен - беру прошлый.'
+            return @($Cached.models)
+        }
+        throw "Не удалось получить список облачных моделей ($($list.Status) $($list.Error)). Проверьте интернет и повторите."
+    }
+    $names = @(Select-CloudModelNames @($list.Body.models))
+    if ($names.Count -eq 0) { throw 'В облаке Ollama не нашлось моделей с поддержкой инструментов.' }
+    $sameList = $Cached -and ((@($Cached.models) | ForEach-Object { $_.name }) -join ' ') -ceq ($names -join ' ')
+    if ($sameList -and -not $Full -and @($Cached.models | Where-Object { -not $_.known }).Count -eq 0) { return @($Cached.models) }
+
+    Write-Host "    Уточняю параметры моделей ($($names.Count))..."
+    $models = @()
+    foreach ($name in $names) {
+        $show = Invoke-Http 'POST' "$BaseUrl/api/show" @{ model = (ConvertTo-CloudRef $name) }
+        $info = $null
+        if ($show.Status -eq 200) { $info = $show.Body }
+        $models += New-CloudModel $name $info
+    }
+    return $models
+}
+
+# Остаток на счёте - справочно, ошибка запуску не мешает.
+function Write-CloudBalance {
+    $balance = Invoke-Http 'GET' "$BaseUrl/api/balance"
+    if ($balance.Status -ne 200) { return }
+    $parts = @()
+    if ($null -ne $balance.Body.included.balance_usd) { $parts += "по подписке `$$($balance.Body.included.balance_usd)" }
+    if ($null -ne $balance.Body.purchased.balance_usd) { $parts += "купленные кредиты `$$($balance.Body.purchased.balance_usd)" }
+    if ($parts.Count -gt 0) { Write-Ok "Остаток: $($parts -join ', ')" }
+}
+
+# Один короткий запрос: ловит нехватку кредитов до запуска приложения.
+function Test-CloudModel([object]$Entry) {
+    $r = Invoke-Http 'POST' "$BaseUrl/v1/chat/completions" @{
+        model = $Entry.id; stream = $false; max_tokens = 32
+        messages = @(@{ role = 'user'; content = 'Ответь одним словом: ок' })
+    } 120
+    if ($r.Status -eq 200) {
+        Write-Ok "Модель $($Entry.name) отвечает"
+        return
+    }
+    $hint = 'Попробуйте позже или другую модель: -CloudModel <имя>.'
+    if ($r.Status -eq 401) { $hint = 'Войдите заново: ollama signout, затем повторите запуск.' }
+    if ($r.Status -in 402, 403, 429) { $hint = 'Обычно это нехватка кредитов или тариф. Пополнить: https://ollama.com/settings, тарифы: https://ollama.com/pricing' }
+    throw "Облако не приняло запрос к $($Entry.name): $($r.Status) $($r.Error). $hint Настройки dsh не изменены."
+}
+
+# Записывает блок в домашний патч dsh. $LocalTag и $CloudDefault задают, что
+# попадёт в конфиг и что станет моделью по умолчанию. Возвращает результат записи.
+function Write-DshConfig([string]$LocalTag, [bool]$CanThink, [bool]$ThinkByDefault, [object]$CloudState, [string]$CloudDefault) {
+    if (-not (Test-Path $DshHome)) { New-Item -ItemType Directory -Path $DshHome -Force | Out-Null }
+    $cloudModels = @()
+    if ($CloudState) { $cloudModels = @($CloudState.models) }
+    $block = New-FreeModeConfigBlock -Tag $LocalTag -BaseUrl $BaseUrl -ContextLength $ContextLength -MaxTokens $MaxTokens `
+        -CanThink $CanThink -ThinkByDefault $ThinkByDefault -CloudModels $cloudModels -CloudDefault $CloudDefault
+    $wanted = $LocalTag
+    if ($CloudDefault) { $wanted = "$CloudDefault (провайдер ollama-cloud)" }
+    $written = Set-FreeModeConfig $patchPath $block
+    switch ($written) {
+        'created'  { Write-Ok "Создан $patchPath" }
+        'updated'  { Write-Ok "Обновлён блок free-mode в $patchPath (копия прежнего файла: $patchPath.bak)" }
+        'appended' { Write-Ok "Дописан провайдер ollama в существующий $patchPath" }
+        'same'     { Write-Ok "Конфиг уже настроен: $patchPath" }
+        'manual'   { Write-Wrn "В $patchPath есть ваша собственная запись llm-pi-ai или agent-default-model — файл НЕ изменён. Чтобы dsh взял подобранную модель, впишите в него '$wanted' по образцу free-mode\cordis.patch.yml." }
+    }
+    foreach ($pp in @(Get-ChildItem -Path (Join-Path $DshHome 'profiles') -Filter 'cordis.patch.yml' -Recurse -ErrorAction SilentlyContinue)) {
+        if ((Get-Content $pp.FullName -Raw) -match 'id:\s*llm-pi-ai') {
+            Write-Wrn "Профильный патч $($pp.FullName) содержит 'llm-pi-ai' — он будет ПЕРЕКРЫТ домашним патчем (приоритет: home > profile)."
+        }
+    }
+    $legacy = Join-Path $DshHome 'settings.yaml'
+    if (Test-Path $legacy) {
+        Write-Wrn "Найден устаревший $legacy — при первом запуске dsh импортирует его в профиль. Рекомендуется удалить/переименовать его после первого запуска."
+    }
+    return $written
+}
+
+# Ключ-заглушка для dsh (merge-safe, без BOM).
+function Write-KeyStub {
+    $needLine = $true
+    if (Test-Path $envPath) {
+        $envContent = Get-Content -Path $envPath -Raw -ErrorAction SilentlyContinue
+        if ($null -eq $envContent) { $envContent = '' }
+        if ($envContent -match '(?m)^\s*OLLAMA_API_KEY=') { $needLine = $false }
+    }
+    if ($needLine) {
+        $line = 'OLLAMA_API_KEY=ollama'
+        if ((Test-Path $envPath) -and ((Get-Item $envPath).Length -gt 0)) {
+            $raw = [IO.File]::ReadAllText($envPath)
+            if (-not $raw.EndsWith("`n")) { $line = "`r`n" + $line }
+        }
+        # Без BOM: иначе парсер увидит ключ с мусорным префиксом, и dsh выдаст MISSING_CREDENTIAL.
+        [IO.File]::AppendAllText($envPath, $line + "`r`n", (New-Object Text.UTF8Encoding($false)))
+        Write-Ok "Добавлена строка OLLAMA_API_KEY=ollama (заглушка для dsh; Ollama её не проверяет)"
+    } else {
+        Write-Ok 'OLLAMA_API_KEY уже присутствует — не трогаю'
+    }
+}
+
+function Save-State([string]$Path, [object]$State) {
+    [IO.File]::WriteAllText($Path, ($State | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
+}
+
 function Start-OllamaServer([string]$Exe) {
     Start-Process -FilePath $Exe -ArgumentList 'serve' -WindowStyle Hidden
     for ($i = 0; $i -lt 30; $i++) {
@@ -375,6 +611,64 @@ try {
     $statePath = Join-Path $DshHome 'free-mode.json'
     Write-Ok "DSH_HOME: $DshHome"
 
+    $state = Read-State $statePath
+    $cloudState = $null
+    if ($state -and $state.cloud) { $cloudState = $state.cloud }
+
+    if ($Cloud) {
+        # -------------------------------------------------------- облачный режим
+        if ($DryRun) { throw 'Параметр -DryRun относится к подбору локальной модели, с -Cloud он не работает.' }
+        Write-Wrn 'Облачный режим платный: запросы dsh уходят на серверы Ollama и списываются с вашего аккаунта. Цены: https://ollama.com/pricing'
+
+        Write-Step '[1/5] Сервер Ollama'
+        $ollama = Install-Ollama
+        if (-not (Test-OllamaPort)) {
+            foreach ($name in 'OLLAMA_CONTEXT_LENGTH', 'OLLAMA_KEEP_ALIVE') {
+                $value = [Environment]::GetEnvironmentVariable($name, 'User')
+                if ($value) { [Environment]::SetEnvironmentVariable($name, $value, 'Process') }
+            }
+            if (-not (Start-OllamaServer $ollama)) { throw "Ollama не поднялся на $BaseUrl за 30 секунд." }
+        }
+        Write-Ok "Сервер отвечает: $BaseUrl"
+
+        Write-Step '[2/5] Аккаунт Ollama'
+        $account = Connect-OllamaAccount $SignInTimeoutSec
+        Write-Ok "Вход выполнен: $($account.name), тариф: $($account.plan)"
+        Write-CloudBalance
+
+        Write-Step '[3/5] Облачные модели'
+        $models = @(Get-CloudCatalog $cloudState)
+        $names = @($models | ForEach-Object { $_.name })
+        $chosen = ''
+        if ($CloudModel) {
+            $chosen = Resolve-CloudModelName $CloudModel $names
+            if (-not $chosen) { throw "Облачной модели '$CloudModel' нет. Доступны: $($names -join ', ')." }
+        } elseif ($cloudState) {
+            $chosen = Resolve-CloudModelName $cloudState.model $names
+            if (-not $chosen) { Write-Wrn "Модель $($cloudState.model) больше не доступна в облаке - выбираю другую." }
+        }
+        if (-not $chosen) { $chosen = Get-DefaultCloudModelName $names }
+        $entry = $models | Where-Object { $_.name -eq $chosen }
+        Write-Ok "Доступно моделей: $($names.Count) ($($names -join ', '))"
+        Write-Ok "По умолчанию: $chosen (сменить: в выборе модели dsh или параметром -CloudModel)"
+        if (-not $SkipProbe) { Test-CloudModel $entry }
+
+        Write-Step "[4/5] Конфиг: $patchPath"
+        # Уже подобранная локальная модель остаётся в списке - бесплатный запасной вариант.
+        $localTag = ''
+        if ($state -and $state.model -and (Get-InstalledModels) -contains $state.model) { $localTag = $state.model }
+        $canThink = $localTag -and (Test-ModelCanThink $localTag)
+        $cloudState = [pscustomobject]@{ model = $chosen; models = $models }
+        $written = Write-DshConfig $localTag $canThink ($canThink -and $state.genTps -ge $ThinkMinTps) $cloudState $entry.id
+        if (-not $state) { $state = [pscustomobject]@{ model = ''; auto = $true } }
+        $state | Add-Member -NotePropertyName cloud -NotePropertyValue $cloudState -Force
+        $state | Add-Member -NotePropertyName configManual -NotePropertyValue ($written -eq 'manual') -Force
+        Save-State $statePath $state
+
+        Write-Step "[5/5] Ключ-заглушка в $envPath"
+        Write-KeyStub
+        $resolved = $entry.id
+    } else {
     # --------------------------------------------------------- ресурсы компьютера
     Write-Step '[1/6] Ресурсы компьютера'
     $hardware = Get-HardwareProfile
@@ -395,18 +689,15 @@ try {
 
     # ------------------------------------------------------- определение режима
     $ollama = Get-OllamaExe
-    $state = Read-State $statePath
     # Модель, заданная вручную через -Model, действует и в следующих запусках.
     if ($Model -eq '' -and -not $Full -and $state -and -not $state.auto) { $Model = $state.model }
 
-    $keyReady = (Test-Path $envPath) -and ((Get-Content $envPath -Raw -ErrorAction SilentlyContinue) -match '(?m)^\s*OLLAMA_API_KEY=')
     $userCtx = [Environment]::GetEnvironmentVariable('OLLAMA_CONTEXT_LENGTH', 'User')
     $userKeep = [Environment]::GetEnvironmentVariable('OLLAMA_KEEP_ALIVE', 'User')
     $serverEnvReady = ($userCtx -eq [string]$ContextLength) -and $userKeep
     $modelReady = $state -and $state.model -and ($Model -eq '' -or $Model -eq $state.model) -and
-        (-not $state.auto -or ($state.fingerprint -eq $fingerprint -and $state.catalog -eq $CatalogVersion)) -and
-        ($state.configManual -or (Get-ConfiguredModel $patchPath) -eq $state.model)
-    $fast = (-not $Full) -and $ollama -and $modelReady -and $keyReady -and $serverEnvReady
+        (-not $state.auto -or ($state.fingerprint -eq $fingerprint -and $state.catalog -eq $CatalogVersion))
+    $fast = (-not $Full) -and $ollama -and $modelReady -and $serverEnvReady
 
     if ($fast) {
         # После перезагрузки ПК портативная Ollama не запущена - это не повод
@@ -422,6 +713,15 @@ try {
         Write-Step '[быстро] Модель уже подобрана для этого компьютера'
         $resolved = $state.model
         Write-Ok "Модель: $resolved"
+        # Дописываем только недостающее. Чужую модель в конфиге оставил облачный
+        # режим (или файл удалён): возвращаем локальную.
+        if (-not $state.configManual -and (Get-ConfiguredModel $patchPath) -ne $resolved) {
+            $canThink = Test-ModelCanThink $resolved
+            $written = Write-DshConfig $resolved $canThink ($canThink -and $state.genTps -ge $ThinkMinTps) $cloudState ''
+            $state | Add-Member -NotePropertyName configManual -NotePropertyValue ($written -eq 'manual') -Force
+            Save-State $statePath $state
+        }
+        Write-KeyStub
         if (-not $SkipProbe) {
             Write-Step '[быстро] Проверка инференса'
             $probe = Invoke-InferenceProbe $resolved 1 300
@@ -434,50 +734,7 @@ try {
 
         # --- шаг 2: Ollama
         Write-Step '[2/6] Поиск/установка Ollama'
-        if (-not $ollama) {
-            if ($NoOllamaInstall) {
-                throw "Ollama не найден. Установите: https://ollama.com/download/windows и повторите запуск."
-            }
-            $installed = $false
-            $winget = Get-Command winget -ErrorAction SilentlyContinue
-            if ($winget) {
-                Write-Host '    Установка Ollama через winget...'
-                Invoke-Native { & winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements }
-                if ($LASTEXITCODE -eq 0) { $installed = $true }
-                else { Write-Wrn "winget завершился с кодом $LASTEXITCODE — пробую прямую загрузку установщика." }
-            } else {
-                Write-Wrn 'winget не найден — скачиваю установщик Ollama напрямую (официальный GitHub Releases).'
-            }
-            if (-not $installed) {
-                # Фолбэк без winget: официальный latest-редирект Ollama.
-                $setupUrl = 'https://github.com/ollama/ollama/releases/latest/download/OllamaSetup.exe'
-                $setupPath = Join-Path $env:TEMP 'OllamaSetup.exe'
-                Write-Host "    Загрузка установщика (~300-700 МБ, один раз): $setupUrl"
-                $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
-                if ($curl) {
-                    Invoke-Native { & curl.exe -L --retry 3 --connect-timeout 30 -o $setupPath $setupUrl }
-                } else {
-                    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-                    Invoke-WebRequest -Uri $setupUrl -OutFile $setupPath -UseBasicParsing
-                }
-                if ((-not (Test-Path $setupPath)) -or ((Get-Item $setupPath).Length -lt 50MB)) {
-                    throw "Не удалось скачать установщик Ollama. Скачайте вручную: https://ollama.com/download/windows и повторите запуск (скрипт подхватит уже установленный Ollama)."
-                }
-                Write-Ok "Установщик загружен: $setupPath"
-                Write-Host '    Установка Ollama (если появится мастер установки — следуйте его шагам)...'
-                Start-Process -FilePath $setupPath -ArgumentList '/S' -Wait -PassThru | Out-Null
-                $ollama = Get-OllamaExe
-                if (-not $ollama) {
-                    # Тихий режим не сработал — обычный мастер.
-                    Write-Wrn 'Тихий режим не подтвердился — открываю мастер установки Ollama.'
-                    Start-Process -FilePath $setupPath -Wait
-                    $ollama = Get-OllamaExe
-                }
-            } else {
-                $ollama = Get-OllamaExe
-            }
-            if (-not $ollama) { throw "Ollama не установлен. Скачайте вручную: https://ollama.com/download/windows и повторите запуск." }
-        }
+        $ollama = Install-Ollama
         Write-Ok "Ollama: $ollama"
 
         # --- шаг 3: сервер и его настройки (до замера: он идёт с рабочим окном)
@@ -526,67 +783,27 @@ try {
 
         # Размышления оставляем включёнными только там, где их почти не ждёшь.
         $canThink = Test-ModelCanThink $resolved
-        $thinkByDefault = $canThink -and $best.GenTps -ge 25
+        $thinkByDefault = $canThink -and $best.GenTps -ge $ThinkMinTps
         if ($canThink -and -not $thinkByDefault) { Write-Ok 'Размышления по умолчанию выключены ради скорости (включаются в выборе модели dsh: high)' }
 
         # --- шаг 5: запись конфига (merge-safe)
         Write-Step "[5/6] Конфиг: $patchPath"
-        if (-not (Test-Path $DshHome)) {
-            New-Item -ItemType Directory -Path $DshHome -Force | Out-Null
-        }
-
-        $block = New-FreeModeConfigBlock -Tag $resolved -BaseUrl $BaseUrl -ContextLength $ContextLength `
-            -MaxTokens $MaxTokens -CanThink $canThink -ThinkByDefault $thinkByDefault
         $previous = Get-ConfiguredModel $patchPath
-        $written = Set-FreeModeConfig $patchPath $block
-        switch ($written) {
-            'created'  { Write-Ok "Создан $patchPath" }
-            'updated'  { Write-Ok "Обновлён блок free-mode в $patchPath (копия прежнего файла: $patchPath.bak)" }
-            'appended' { Write-Ok "Дописан провайдер ollama в существующий $patchPath" }
-            'manual'   { Write-Wrn "В $patchPath есть ваша собственная запись llm-pi-ai или agent-default-model — файл НЕ изменён. Чтобы dsh взял подобранную модель, впишите в него '$resolved' по образцу free-mode\cordis.patch.yml." }
-        }
+        $written = Write-DshConfig $resolved $canThink $thinkByDefault $cloudState ''
         if ($previous -and $previous -ne $resolved -and $written -eq 'updated' -and (Get-InstalledModels) -contains $previous) {
             Write-Ok "Прежняя модель $previous осталась на диске. Удалить: & `"$ollama`" rm $previous"
         }
 
-        $newState = [pscustomobject]@{
+        Save-State $statePath ([pscustomobject]@{
             model = $resolved; auto = ($Model -eq ''); fingerprint = $fingerprint; catalog = $CatalogVersion
             configManual = ($written -eq 'manual')
             genTps = [math]::Round($best.GenTps, 1); promptTps = [math]::Round($best.PromptTps, 1)
-        }
-        [IO.File]::WriteAllText($statePath, ($newState | ConvertTo-Json), (New-Object Text.UTF8Encoding($false)))
-
-        $profilePatches = Get-ChildItem -Path (Join-Path $DshHome 'profiles') -Filter 'cordis.patch.yml' -Recurse -ErrorAction SilentlyContinue
-        foreach ($pp in $profilePatches) {
-            if ((Get-Content $pp.FullName -Raw) -match 'id:\s*llm-pi-ai') {
-                Write-Wrn "Профильный патч $($pp.FullName) содержит 'llm-pi-ai' — он будет ПЕРЕКРЫТ домашним патчем (приоритет: home > profile)."
-            }
-        }
-        $legacy = Join-Path $DshHome 'settings.yaml'
-        if (Test-Path $legacy) {
-            Write-Wrn "Найден устаревший $legacy — при первом запуске dsh импортирует его в профиль. Рекомендуется удалить/переименовать его после первого запуска."
-        }
+            cloud = $cloudState
+        })
 
         # --- шаг 6: ключ-заглушка (merge-safe, без BOM)
         Write-Step "[6/6] Ключ-заглушка в $envPath"
-        $needLine = $true
-        if (Test-Path $envPath) {
-            $envContent = Get-Content -Path $envPath -Raw -ErrorAction SilentlyContinue
-            if ($null -eq $envContent) { $envContent = '' }
-            if ($envContent -match '(?m)^\s*OLLAMA_API_KEY=') { $needLine = $false }
-        }
-        if ($needLine) {
-            $line = 'OLLAMA_API_KEY=ollama'
-            if ((Test-Path $envPath) -and ((Get-Item $envPath).Length -gt 0)) {
-                $raw = [IO.File]::ReadAllText($envPath)
-                if (-not $raw.EndsWith("`n")) { $line = "`r`n" + $line }
-            }
-            # Без BOM: иначе парсер увидит ключ с мусорным префиксом, и dsh выдаст MISSING_CREDENTIAL.
-            [IO.File]::AppendAllText($envPath, $line + "`r`n", (New-Object Text.UTF8Encoding($false)))
-            Write-Ok "Добавлена строка OLLAMA_API_KEY=ollama (заглушка для dsh; Ollama её не проверяет)"
-        } else {
-            Write-Ok 'OLLAMA_API_KEY уже присутствует — не трогаю'
-        }
+        Write-KeyStub
 
         # --- проверка инференса
         if ($SkipProbe) {
@@ -600,13 +817,16 @@ try {
         }
     }
 
+    }
+
     # --------------------------------------------------------------- запуск dsh
     $exe = Join-Path (Split-Path $PSScriptRoot -Parent) 'DeepSeek Harness.exe'
     if ($Launch) {
         if (Test-Path $exe) {
             Write-Step 'Запуск DeepSeek Harness.exe'
             Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe -Parent)
-            Write-Ok 'Приложение запущено — модель по умолчанию локальная, без баланса и квот.'
+            if ($Cloud) { Write-Ok 'Приложение запущено — модель по умолчанию облачная, оплата с аккаунта Ollama.' }
+            else { Write-Ok 'Приложение запущено — модель по умолчанию локальная, без баланса и квот.' }
         } else {
             Write-Wrn "DeepSeek Harness.exe не найден рядом с free-mode ($exe) — запустите приложение вручную."
         }
@@ -614,10 +834,19 @@ try {
 
     # ------------------------------------------------------------------- итог
     Write-Host ''
-    Write-Host '==================== ГОТОВО: БЕСПЛАТНЫЙ РЕЖИМ dsh ====================' -ForegroundColor Green
-    Write-Host "  Модель    : $resolved"
-    Write-Host "  Провайдер : ollama -> $BaseUrl/v1 (только локально, в сеть ничего не уходит)"
-    Write-Host '  Квоты     : не используются — задачи идут в локальную модель'
+    if ($Cloud) {
+        Write-Host '================= ГОТОВО: ОБЛАЧНЫЕ МОДЕЛИ OLLAMA =================' -ForegroundColor Green
+        Write-Host "  Модель    : $resolved"
+        Write-Host "  Провайдер : ollama-cloud -> $BaseUrl/v1 -> ollama.com (запросы уходят в интернет)"
+        Write-Host '  Оплата    : с аккаунта Ollama; расход: https://ollama.com/settings'
+        Write-Host '  Бесплатно : вернуться к локальной модели - Start-Free-Mode.bat'
+    } else {
+        Write-Host '==================== ГОТОВО: БЕСПЛАТНЫЙ РЕЖИМ dsh ====================' -ForegroundColor Green
+        Write-Host "  Модель    : $resolved"
+        Write-Host "  Провайдер : ollama -> $BaseUrl/v1 (только локально, в сеть ничего не уходит)"
+        Write-Host '  Квоты     : не используются — задачи идут в локальную модель'
+        if ($cloudState) { Write-Host '  Облако    : «Ollama Cloud (paid)» есть в выборе модели, платно и только если выбрать' }
+    }
     Write-Host "  Файлы     : $patchPath"
     Write-Host "              $envPath"
     if (-not $Launch) {

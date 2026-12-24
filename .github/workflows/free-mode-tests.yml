@@ -27,7 +27,7 @@ jobs:
   e2e:
     name: Настоящие Ollama, модель и dsh
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 80
     env:
       DSH_HOME: ${{ github.workspace }}\dsh-home
       DSH_TELEMETRY_DISABLED: "1"
@@ -82,11 +82,70 @@ jobs:
           Write-Host "Ответ за $([math]::Round($sw.Elapsed.TotalSeconds)) с, код ${code}: $out"
           Write-Host "::notice title=dsh::$([math]::Round($sw.Elapsed.TotalSeconds)) с, код ${code}: $($out.Trim() -replace "`r?`n", '%0A')"
           if ($code -ne 0 -or -not $out.Trim()) { throw 'dsh не ответил' }
+      - name: Облако без входа - адрес входа и понятная ошибка
+        shell: pwsh
+        run: |
+          trap { Write-Host "::error::$_"; exit 1 }
+          Copy-Item free-mode\last-run.log free-run.log
+          powershell -NoProfile -ExecutionPolicy Bypass -File free-mode\setup.ps1 -Cloud -SignInTimeoutSec 5
+          if ($LASTEXITCODE -ne 1) { throw "ожидался код 1, получен $LASTEXITCODE" }
+          $log = Get-Content free-mode\last-run.log -Raw
+          if ($log -notmatch 'https://ollama\.com/connect\?' -or $log -notmatch 'не подтверждён') { throw 'нет адреса входа' }
+          if ((Get-Content "$env:DSH_HOME\cordis.patch.yml" -Raw) -match 'ollama-cloud') { throw 'конфиг изменён без входа' }
+          exit 0  # код 1 от setup.ps1 здесь ожидаемый
+      - name: "Облако: вход, настройка и ответ dsh (облако поддельное)"
+        shell: pwsh
+        timeout-minutes: 25
+        run: |
+          trap { Write-Host "::error::$_"; exit 1 }
+          $dsh = "$env:RUNNER_TEMP\dsh\node_modules\.bin\dsh.cmd"
+          $sent = "$env:RUNNER_TEMP\cloud.log"
+          Get-Process | Where-Object { $_.Name -like 'ollama*' } | Stop-Process -Force
+          Start-Sleep 3
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
+          $env:OLLAMA_HOST = '127.0.0.1:11500'; $env:OLLAMA_CLOUD_BASE_URL = 'http://127.0.0.1:11600'
+          Start-Process $exe -ArgumentList serve -WindowStyle Hidden
+          Remove-Item Env:OLLAMA_HOST, Env:OLLAMA_CLOUD_BASE_URL
+          Start-Process node -ArgumentList 'tests\fake-cloud.mjs', $sent, 'glm-5.4' -WindowStyle Hidden
+          Start-Sleep 8
+          function Setup { powershell -NoProfile -ExecutionPolicy Bypass -File free-mode\setup.ps1 @args | Out-Host; $script:code = $LASTEXITCODE }
+          function Bat([string]$Arg) { cmd /c "free-mode\Start-Cloud-Mode.bat $Arg < nul" | Out-Host; $script:code = $LASTEXITCODE }
+          function Patch { Get-Content "$env:DSH_HOME\cordis.patch.yml" -Raw }
+          function Ask { Push-Location "$env:RUNNER_TEMP\work"; $script:out = (& $dsh headless 'Say hello' | Out-String).Trim(); $script:code = $LASTEXITCODE; Pop-Location }
+
+          Bat
+          Copy-Item free-mode\last-run.log cloud-run.log
+          if ($code -ne 0) { throw 'облачный режим не настроился' }
+          if ((Patch) -notmatch 'provider: ollama-cloud') { throw 'облачная модель не стала основной' }
+          if ((Patch) -notmatch 'contextWindow: 1048576') { throw 'параметры моделей не получены' }
+          Ask
+          Write-Host "::notice title=dsh cloud::код $code, ответ: $out%0A$((Get-Content $sent) -join '%0A')"
+          if ($code -ne 0 -or $out -notmatch 'hello from cloud') { throw 'dsh не получил ответ облака' }
+
+          # Каждая модель списка должна приниматься dsh, а не только основная.
+          $patch = Patch
+          $ids = @([regex]::Matches($patch, '- id: "([^"]+cloud)"') | ForEach-Object { $_.Groups[1].Value } | Where-Object { $_ -ne 'glm-5.4:cloud' })
+          foreach ($id in $ids) {
+            [regex]::Replace($patch, '(?s)(provider: ollama-cloud\s+model: ")[^"]+', "`${1}$id") | Set-Content "$env:DSH_HOME\cordis.patch.yml" -NoNewline
+            Ask
+            if ($out -notmatch 'hello from cloud') { throw "dsh отклонил $id`: $out" }
+          }
+          Write-Host "::notice title=все облачные модели::$((Get-Content $sent | Select-Object -Last 100) -join '%0A')"
+          $patch | Set-Content "$env:DSH_HOME\cordis.patch.yml" -NoNewline
+
+          Bat glm-5.4
+          if ($code -ne 1 -or (Get-Content free-mode\last-run.log -Raw) -notmatch 'insufficient credits') { throw 'нехватка кредитов не замечена' }
+          if ((Patch) -match 'model: "glm-5.4') { throw 'конфиг переключён на недоступную модель' }
+
+          Setup
+          if ($code -ne 0) { throw 'возврат в бесплатный режим не прошёл' }
+          if ((Get-Content free-mode\last-run.log -Raw) -match 'Замеряю') { throw 'возврат запустил подбор заново' }
+          if ((Patch) -match 'provider: ollama-cloud') { throw 'облако осталось основным' }
       - name: Ход последнего запуска - в аннотации
         if: always()
         shell: pwsh
         run: |
-          foreach ($log in 'first-run.log', 'free-mode\last-run.log') {
+          foreach ($log in 'first-run.log', 'free-run.log', 'cloud-run.log', 'free-mode\last-run.log') {
             if (-not (Test-Path $log)) { continue }
             $lines = Get-Content $log | Where-Object { $_ -match '^==>|OK:|ВНИМАНИЕ|ОШИБКА|ток/с' }
             $text = ($lines | Select-Object -Last 60) -join "`n"
